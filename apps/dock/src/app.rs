@@ -103,10 +103,12 @@ use crate::{
 use menus::run_outside;
 
 pub use events::{
-    drag_enter, drag_leave, drag_over, drop_files, folder_stack_menu, folder_stack_moved,
-    folder_stack_press, folder_stack_press_lost, folder_stack_release, folder_stack_scroll,
-    folder_stack_tick, group_view_menu, group_view_moved, group_view_press, group_view_press_lost,
-    group_view_release, group_view_tick, menu_bar_accessories_changed, menu_bar_accessories_reset,
+    control_center_char, control_center_dismiss, control_center_escape, control_center_move,
+    control_center_press, control_center_refresh_async, control_center_release, drag_enter,
+    drag_leave, drag_over, drop_files, folder_stack_menu, folder_stack_moved, folder_stack_press,
+    folder_stack_press_lost, folder_stack_release, folder_stack_scroll, folder_stack_tick,
+    group_view_menu, group_view_moved, group_view_press, group_view_press_lost, group_view_release,
+    group_view_tick, menu_bar_accessories_changed, menu_bar_accessories_reset,
     menu_bar_audio_changed, menu_bar_bluetooth_changed, menu_bar_check_pointer,
     menu_bar_claude_changed, menu_bar_clicked, menu_bar_dismiss_island, menu_bar_finish_hide,
     menu_bar_finish_panel_close, menu_bar_input_tick, menu_bar_island_hover_tick,
@@ -116,7 +118,9 @@ pub use events::{
     menu_bar_seconds_tick, menu_bar_slider_press, menu_bar_slider_release, menu_bar_tick,
     menu_bar_tray_changed, menu_bar_tray_context, menu_bar_volume_flush, multi_window_view_dismiss,
     multi_window_view_middle_click, multi_window_view_press, multi_window_view_release,
-    multi_window_view_scroll, multi_window_view_tick,
+    multi_window_view_scroll, multi_window_view_tick, notification_center_dismiss,
+    notification_center_press, notification_center_refresh_async, notification_center_scroll,
+    osd_begin_fade, osd_finish_hide,
 };
 pub(crate) use input::primary_button_down;
 pub use lifecycle::{request_quit, run};
@@ -174,6 +178,12 @@ const APP_BADGES_CHANGED: u32 = WM_APP + 14;
 const MENU_BAR_START: u32 = WM_APP + 15;
 /// A tap of the Windows key, taken from Start (see `App::watch_win_key`).
 const START_FROM_KEY: u32 = WM_APP + 16;
+/// Hardware volume key intercepted for the macOS-style HUD (see `App::sync_osd`).
+const OSD_VOLUME_KEY: u32 = WM_APP + 17;
+/// Display brightness changed via WMI event (see `App::sync_osd`).
+const OSD_BRIGHTNESS_CHANGED: u32 = WM_APP + 18;
+/// Default audio endpoint volume changed (catches HID/headset/external changes).
+const OSD_AUDIO_CHANGED: u32 = WM_APP + 19;
 /// Shows the dock's window anyway if that word never comes.
 const DOCK_MOVED_LIMIT: std::time::Duration = std::time::Duration::from_millis(400);
 const TASKBAR_PREFS_CHANGED: u32 = WM_APP + 10;
@@ -946,6 +956,15 @@ pub(crate) struct App {
     /// Takes taps of the Windows key while Start opens on the pointer's
     /// display (`Config::start_on_pointer_display`).
     win_key: Option<muelle_shell::winkey::WinKey>,
+    /// macOS-style floating HUD for volume and brightness changes.
+    osd: Option<crate::osd::Osd>,
+    osd_keys: Option<muelle_shell::osd_keys::OsdKeys>,
+    brightness_watch: Option<muelle_shell::brightness::BrightnessWatch>,
+    osd_audio: Option<muelle_shell::status::AudioWatch>,
+    osd_last_volume: Option<muelle_shell::status::Volume>,
+    /// macOS-style glass Control Center panel.
+    control_center: Option<crate::control_center::ControlCenter>,
+    notification_center: Option<crate::notification_center::NotificationCenter>,
     /// The crab, while it is out (see `perform`).
     mascot: Option<mascot::Mascot>,
     companion: companion::State,

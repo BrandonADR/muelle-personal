@@ -999,7 +999,13 @@ impl App {
         let screen_width = (work.right - work.left) as f32 / self.scale;
         if panel {
             const GAP: f32 = 12.0;
+            const MENU_BAR_CLEARANCE: f32 = 34.0;
             let work_h = (work.bottom - work.top) as f32 / self.scale;
+            let extra_top = if info.rcWork.top <= info.rcMonitor.top {
+                MENU_BAR_CLEARANCE
+            } else {
+                0.0
+            };
             let extra_bottom = if self.dock_position == DockPosition::Bottom
                 && info.rcWork.bottom >= info.rcMonitor.bottom
             {
@@ -1022,9 +1028,13 @@ impl App {
                 0.0
             };
             let avail_w = (screen_width - extra_left - extra_right - 2.0 * GAP).max(360.0);
-            let avail_h = (work_h - extra_bottom - 2.0 * GAP).max(380.0);
-            let panel_w = crate::launchpad::PANEL_WIDTH.min(avail_w);
-            let panel_h = crate::launchpad::PANEL_HEIGHT.min(avail_h);
+            let avail_h = (work_h - extra_top - extra_bottom - 2.0 * GAP).max(380.0);
+            let (panel_w, panel_h) = crate::launchpad::panel_dimensions(
+                screen_width,
+                (work_h - extra_top).max(380.0),
+                avail_w,
+                avail_h,
+            );
             self.look.width = panel_w;
             let height = |rows, headers| render::fixed_height(rows, headers, &self.look);
             let fitting = (panel_h - 12.0 - height(0, 6)) / (height(1, 0) - height(0, 0));
@@ -1036,22 +1046,23 @@ impl App {
             let px_w = (panel_w * self.scale).round() as i32;
             let px_h = (panel_h * self.scale).round() as i32;
             let gap = (GAP * self.scale).round() as i32;
+            let top_min = work.top + (extra_top * self.scale).round() as i32 + gap;
             let (left, top) = match self.dock_position {
                 DockPosition::Bottom => {
                     let left = work.left + (work.right - work.left - px_w) / 2;
                     let bottom = work.bottom - (extra_bottom * self.scale).round() as i32 - gap;
-                    (left, (bottom - px_h).max(work.top + gap))
+                    (left, (bottom - px_h).max(top_min))
                 }
                 DockPosition::Left => {
                     let left = work.left + (extra_left * self.scale).round() as i32 + gap;
                     let top = work.top + (work.bottom - work.top - px_h) / 2;
-                    (left, top.max(work.top + gap))
+                    (left, top.max(top_min))
                 }
                 DockPosition::Right => {
                     let right = work.right - (extra_right * self.scale).round() as i32 - gap;
                     let left = (right - px_w).max(work.left + gap);
                     let top = work.top + (work.bottom - work.top - px_h) / 2;
-                    (left, top.max(work.top + gap))
+                    (left, top.max(top_min))
                 }
             };
             return RECT {
@@ -1843,7 +1854,7 @@ fn handle(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<
             let onward = if sideways { turn } else { -turn };
             with_app(|app| {
                 if app.on_grid() {
-                    app.page_wheel(onward)
+                    app.page_wheel(onward, sideways)
                 } else if sideways {
                     Action::None
                 } else {

@@ -4,6 +4,8 @@
 
 use std::path::{Path, PathBuf};
 
+use muelle_shell::session::PowerOptions;
+
 use crate::search::{Entry, Kind};
 use crate::uninstall::Removal;
 
@@ -15,11 +17,60 @@ pub fn large(target: &str) -> String {
 pub const LARGE: &str = "large|";
 
 pub const ICON: f32 = 72.0;
-/// Floating Start Menu panel dimensions and compact icon size (logical px).
+/// Maximum floating Start Menu panel dimensions (used on 1080p/2K+ monitors).
 pub const PANEL_WIDTH: f32 = 640.0;
 pub const PANEL_HEIGHT: f32 = 660.0;
 pub const PANEL_ICON: f32 = 44.0;
 pub const PANEL_FOOTER_HEIGHT: f32 = 56.0;
+
+/// Responsive layout metrics for the floating Start Menu panel so that 2K/1080p
+/// displays keep the roomy 640×660 layout while smaller monitors (e.g. 1366×768)
+/// scale down proportionally without crowding or touching the menu bar / dock.
+#[derive(Clone, Copy, Debug)]
+pub struct PanelMetrics {
+    pub pad: f32,
+    pub top: f32,
+    pub search_h: f32,
+    pub content_gap: f32,
+    pub header_h: f32,
+    pub cell_h: f32,
+    pub rec_h: f32,
+    pub icon_size: f32,
+    pub footer_h: f32,
+    pub col_min_w: f32,
+}
+
+impl PanelMetrics {
+    pub fn for_size(width: f32, height: f32) -> Self {
+        let t_h = ((height - 460.0) / (620.0 - 460.0)).clamp(0.0, 1.0);
+        let t_w = ((width - 480.0) / (620.0 - 480.0)).clamp(0.0, 1.0);
+        let t = t_h.min(t_w);
+        let lerp = |a: f32, b: f32| a + (b - a) * t;
+        Self {
+            pad: lerp(18.0, 24.0).round(),
+            top: lerp(14.0, 18.0).round(),
+            search_h: lerp(34.0, SEARCH_HEIGHT).round(),
+            content_gap: lerp(10.0, 14.0).round(),
+            header_h: lerp(22.0, 26.0).round(),
+            cell_h: lerp(68.0, 82.0).round(),
+            rec_h: lerp(40.0, 46.0).round(),
+            icon_size: lerp(36.0, PANEL_ICON).round(),
+            footer_h: lerp(48.0, PANEL_FOOTER_HEIGHT).round(),
+            col_min_w: lerp(80.0, 94.0),
+        }
+    }
+}
+
+/// Computes the floating Start Menu panel size in logical pixels for a monitor's
+/// work area. Keeps 640×660 on 2K/1080p@100% and scales smoothly on compact
+/// screens such as 1366×768.
+pub fn panel_dimensions(screen_w: f32, work_h: f32, avail_w: f32, avail_h: f32) -> (f32, f32) {
+    let target_w = (screen_w * 0.40).clamp(440.0, PANEL_WIDTH);
+    let target_h = (work_h * 0.66).clamp(400.0, PANEL_HEIGHT);
+    let panel_w = target_w.min(avail_w).max(360.0).round();
+    let panel_h = target_h.min(avail_h).max(380.0).round();
+    (panel_w, panel_h)
+}
 const CELL_WIDTH: f32 = 140.0;
 const CELL_HEIGHT: f32 = 122.0;
 const MAX_COLUMNS: usize = 8;
@@ -72,20 +123,41 @@ pub enum Heading {
     AllApps,
 }
 
-/// One page of the launcher.
+/// One page of the launcher (or one of the two tabs in panel mode).
 #[derive(Default)]
 pub struct Screen {
     pub cells: Vec<(Slot, Area)>,
     pub headings: Vec<(Heading, Area)>,
     pub pages: usize,
+    /// Vertical scroll viewport `(top, bottom)` in floating panel mode.
+    pub viewport: Option<(f32, f32)>,
+    /// Total height of the scrollable content inside `viewport`.
+    pub content_height: f32,
 }
 
 impl Screen {
     pub fn at(&self, x: f32, y: f32) -> Option<Slot> {
         self.cells
             .iter()
-            .find(|(_, area)| area.contains(x, y))
+            .find(|(slot, area)| {
+                let scrollable =
+                    matches!(slot, Slot::Pinned(_) | Slot::Recommended(_) | Slot::App(_));
+                if scrollable
+                    && let Some((vt, vb)) = self.viewport
+                    && (y < vt || y >= vb)
+                {
+                    return false;
+                }
+                area.contains(x, y)
+            })
             .map(|&(slot, _)| slot)
+    }
+
+    pub fn max_scroll(&self) -> f32 {
+        match self.viewport {
+            Some((vt, vb)) => (self.content_height - (vb - vt)).max(0.0),
+            None => 0.0,
+        }
     }
 
     pub fn area(&self, slot: Slot) -> Option<Area> {
@@ -243,10 +315,10 @@ pub fn screen(
     screen
 }
 
-/// Lays out page `page` inside a floating Start Menu panel of `width` by
-/// `height` logical pixels: search bar on top, Pinned + Recommended on the
-/// first page, All Apps on the following pages, and User + page dots + Power
-/// in a footer bar.
+/// Lays out the floating Start Menu panel with exactly two tabs:
+/// - Tab 0 (main): Pinned + Recommended.
+/// - Tab 1: All installed apps in a single vertically scrollable view (no extra
+///   horizontal pages).
 pub fn panel_screen(
     width: f32,
     height: f32,
@@ -254,20 +326,18 @@ pub fn panel_screen(
     recommended: usize,
     apps: usize,
     page: usize,
+    scroll: f32,
 ) -> Screen {
-    const PAD: f32 = 24.0;
-    const TOP: f32 = 18.0;
-    const CONTENT_TOP_PANEL: f32 = TOP + SEARCH_HEIGHT + 14.0;
-    const PANEL_HEADER: f32 = 26.0;
-    const PANEL_CELL_H: f32 = 82.0;
-    const PANEL_REC_H: f32 = 46.0;
     const PANEL_REC_COLS: usize = 2;
+    let m = PanelMetrics::for_size(width, height);
+    let viewport_top = m.top + m.search_h + m.content_gap;
 
-    let inner = (width - 2.0 * PAD).max(160.0);
-    let columns = ((inner / 94.0) as usize).clamp(4, 6);
+    let inner = (width - 2.0 * m.pad).max(160.0);
+    let columns = ((inner / m.col_min_w) as usize).clamp(4, 6);
     let cell_w = inner / columns as f32;
-    let footer_top = (height - PANEL_FOOTER_HEIGHT).max(CONTENT_TOP_PANEL + PANEL_HEADER);
-    let bottom = (footer_top - 10.0).max(CONTENT_TOP_PANEL);
+    let footer_top = (height - m.footer_h).max(viewport_top + m.header_h);
+    let viewport_bottom = (footer_top - 6.0).max(viewport_top);
+    let viewport_h = (viewport_bottom - viewport_top).max(1.0);
 
     let area = |left, top, width, height| Area {
         left,
@@ -275,121 +345,123 @@ pub fn panel_screen(
         width,
         height,
     };
-    let cell = |index: usize, top: f32| {
+
+    let rec_shown = recommended.min(6);
+    let has_home = pinned > 0 || rec_shown > 0;
+    let pages = if has_home && apps > 0 { 2 } else { 1 };
+    let page = page.min(pages - 1);
+    let showing_all_apps = page == 1 || !has_home;
+
+    // Measure scrollable content height for the active tab.
+    let mut doc_y = 0.0f32;
+    let pinned_start = doc_y;
+    let rec_start;
+    if showing_all_apps {
+        rec_start = 0.0;
+        if apps > 0 {
+            let apps_rows = apps.div_ceil(columns);
+            doc_y += m.header_h + apps_rows as f32 * m.cell_h + 6.0;
+        }
+    } else {
+        if pinned > 0 {
+            let pinned_rows = pinned.div_ceil(columns);
+            doc_y += m.header_h + pinned_rows as f32 * m.cell_h + 6.0;
+        }
+        rec_start = doc_y;
+        if rec_shown > 0 {
+            let rec_rows = rec_shown.div_ceil(PANEL_REC_COLS);
+            doc_y += m.header_h + rec_rows as f32 * m.rec_h + 4.0;
+        }
+    }
+
+    let content_height = doc_y;
+    let max_scroll = (content_height - viewport_h).max(0.0);
+    let clamped_scroll = scroll.clamp(0.0, max_scroll);
+    let origin_y = viewport_top - clamped_scroll;
+
+    let mut screen = Screen {
+        cells: Vec::new(),
+        headings: Vec::new(),
+        pages,
+        viewport: Some((viewport_top, viewport_bottom)),
+        content_height,
+    };
+
+    let heading = |doc_top: f32| area(m.pad + 4.0, origin_y + doc_top, inner - 8.0, m.header_h);
+    let cell = |index: usize, doc_top: f32| {
         area(
-            PAD + (index % columns) as f32 * cell_w,
-            top + (index / columns) as f32 * PANEL_CELL_H,
+            m.pad + (index % columns) as f32 * cell_w,
+            origin_y + doc_top + (index / columns) as f32 * m.cell_h,
             cell_w,
-            PANEL_CELL_H,
+            m.cell_h,
         )
     };
 
-    let mut screen = Screen::default();
+    // Fixed top search bar.
     screen
         .cells
-        .push((Slot::Search, area(PAD, TOP, inner, SEARCH_HEIGHT)));
+        .push((Slot::Search, area(m.pad, m.top, inner, m.search_h)));
 
-    let rec_rows_wanted = if recommended > 0 {
-        recommended.div_ceil(PANEL_REC_COLS).min(2)
-    } else {
-        0
-    };
-    let rec_block = if rec_rows_wanted > 0 {
-        PANEL_HEADER + rec_rows_wanted as f32 * PANEL_REC_H + 8.0
-    } else {
-        0.0
-    };
-    let available_for_pinned = (bottom - CONTENT_TOP_PANEL - rec_block - PANEL_HEADER).max(0.0);
-    let max_pinned_rows = ((available_for_pinned / PANEL_CELL_H) as usize).clamp(1, 3);
-    let pinned_shown = pinned.min(max_pinned_rows * columns);
-    let pinned_rows = pinned_shown.div_ceil(columns);
-    let pinned_height = pinned_rows as f32 * PANEL_CELL_H;
-
-    let mut page0_y = CONTENT_TOP_PANEL;
-    if pinned_shown > 0 {
-        page0_y += PANEL_HEADER + pinned_height + 6.0;
-    }
-    let rec_shown = if recommended > 0 {
-        let rec_space = (bottom - page0_y - PANEL_HEADER).max(0.0);
-        let max_rec_rows = ((rec_space / PANEL_REC_H) as usize).clamp(1, 3);
-        recommended.min(max_rec_rows * PANEL_REC_COLS)
-    } else {
-        0
-    };
-
-    let fitting = |top: f32| (((bottom - top) / PANEL_CELL_H).max(0.0) as usize) * columns;
-    let first = if pinned_shown == 0 && rec_shown == 0 {
-        fitting(CONTENT_TOP_PANEL + PANEL_HEADER)
-    } else {
-        0
-    };
-    let later = fitting(CONTENT_TOP_PANEL + PANEL_HEADER).max(columns);
-    screen.pages = 1 + apps.saturating_sub(first).div_ceil(later);
-    let page = page.min(screen.pages - 1);
-
-    let heading = |top| area(PAD + 4.0, top, inner - 8.0, PANEL_HEADER);
-    let mut y = CONTENT_TOP_PANEL;
-    if page == 0 {
-        if pinned_shown > 0 {
-            screen.headings.push((Heading::Pinned, heading(y)));
-            y += PANEL_HEADER;
+    if showing_all_apps {
+        if apps > 0 {
+            screen.headings.push((Heading::AllApps, heading(0.0)));
+            let grid_top = m.header_h;
             screen
                 .cells
-                .extend((0..pinned_shown).map(|i| (Slot::Pinned(i), cell(i, y))));
-            y += pinned_height + 6.0;
+                .extend((0..apps).map(|i| (Slot::App(i), cell(i, grid_top))));
+        }
+    } else {
+        if pinned > 0 {
+            screen
+                .headings
+                .push((Heading::Pinned, heading(pinned_start)));
+            let grid_top = pinned_start + m.header_h;
+            screen
+                .cells
+                .extend((0..pinned).map(|i| (Slot::Pinned(i), cell(i, grid_top))));
         }
         if rec_shown > 0 {
-            screen.headings.push((Heading::Recommended, heading(y)));
-            y += PANEL_HEADER;
+            screen
+                .headings
+                .push((Heading::Recommended, heading(rec_start)));
+            let rec_top = rec_start + m.header_h;
             let wide = inner / PANEL_REC_COLS as f32;
             screen.cells.extend((0..rec_shown).map(|i| {
                 let place = area(
-                    PAD + (i % PANEL_REC_COLS) as f32 * wide,
-                    y + (i / PANEL_REC_COLS) as f32 * PANEL_REC_H,
+                    m.pad + (i % PANEL_REC_COLS) as f32 * wide,
+                    origin_y + rec_top + (i / PANEL_REC_COLS) as f32 * m.rec_h,
                     wide,
-                    PANEL_REC_H,
+                    m.rec_h,
                 );
                 (Slot::Recommended(i), place)
             }));
-            y += rec_shown.div_ceil(PANEL_REC_COLS) as f32 * PANEL_REC_H;
         }
     }
 
-    let (start, count) = match page {
-        0 => (0, first),
-        _ => (first + (page - 1) * later, later),
-    };
-    let shown = apps.saturating_sub(start).min(count);
-    if shown > 0 || page > 0 {
-        screen.headings.push((Heading::AllApps, heading(y)));
-        y += PANEL_HEADER;
-        screen
-            .cells
-            .extend((0..shown).map(|i| (Slot::App(start + i), cell(i, y))));
-    }
-
+    // Fixed footer: User on the left, 2 tab dots in the center, Power on the right.
     let dot = 22.0;
     let dots = if screen.pages > 1 { screen.pages } else { 0 };
     let dots_from = (width - dots as f32 * dot) / 2.0;
-    let dot_y = footer_top + (PANEL_FOOTER_HEIGHT - dot) / 2.0;
+    let dot_y = footer_top + (m.footer_h - dot) / 2.0;
     screen.cells.extend((0..dots).map(|i| {
         let place = area(dots_from + i as f32 * dot, dot_y, dot, dot);
         (Slot::Page(i), place)
     }));
 
-    let footer_y = footer_top + (PANEL_FOOTER_HEIGHT - FOOTER) / 2.0;
+    let footer_btn = (m.footer_h - 10.0).clamp(36.0, FOOTER);
+    let footer_y = footer_top + (m.footer_h - footer_btn) / 2.0;
     let user_max = if dots > 0 {
-        (dots_from - PAD - 12.0).max(FOOTER)
+        (dots_from - m.pad - 12.0).max(footer_btn)
     } else {
-        (width - 2.0 * PAD - FOOTER - 12.0).max(FOOTER)
+        (width - 2.0 * m.pad - footer_btn - 12.0).max(footer_btn)
     };
     let user_w = user_max.min(240.0);
     screen
         .cells
-        .push((Slot::User, area(PAD, footer_y, user_w, FOOTER)));
+        .push((Slot::User, area(m.pad, footer_y, user_w, footer_btn)));
     screen.cells.push((
         Slot::Power,
-        area(width - PAD - FOOTER, footer_y, FOOTER, FOOTER),
+        area(width - m.pad - footer_btn, footer_y, footer_btn, footer_btn),
     ));
     screen
 }
@@ -408,9 +480,12 @@ pub struct Popup {
 pub enum Choice {
     Lock,
     Sleep,
+    Hibernate,
     SignOut,
     Restart,
+    UpdateAndRestart,
     ShutDown,
+    UpdateAndShutDown,
     Pin(String),
     Unpin(String),
     Open(String),
@@ -446,10 +521,40 @@ impl Choice {
             self,
             Self::SignOut
                 | Self::Restart
+                | Self::UpdateAndRestart
                 | Self::ShutDown
+                | Self::UpdateAndShutDown
                 | Self::Uninstall(Removal::Package { .. } | Removal::Program { .. })
         )
     }
+
+    /// Whether this choice installs pending Windows Updates.
+    pub fn installs_updates(&self) -> bool {
+        matches!(self, Self::UpdateAndRestart | Self::UpdateAndShutDown)
+    }
+}
+
+/// Builds the Start Menu power popup items matching native Windows 11 order
+/// and pending-update states (normal, optional update, or mandatory update).
+pub fn power_menu_items(options: PowerOptions) -> Vec<Choice> {
+    let mut items = vec![Choice::Lock, Choice::Sleep];
+    if options.show_hibernate {
+        items.push(Choice::Hibernate);
+    }
+    items.push(Choice::SignOut);
+    if options.show_update_and_shut_down {
+        items.push(Choice::UpdateAndShutDown);
+    }
+    if options.show_shut_down {
+        items.push(Choice::ShutDown);
+    }
+    if options.show_update_and_restart {
+        items.push(Choice::UpdateAndRestart);
+    }
+    if options.show_restart {
+        items.push(Choice::Restart);
+    }
+    items
 }
 
 impl Popup {
@@ -684,21 +789,100 @@ mod tests {
     }
 
     #[test]
-    fn panel_every_app_gets_a_place_on_exactly_one_page() {
-        for (width, height) in [(PANEL_WIDTH, PANEL_HEIGHT), (560.0, 520.0)] {
-            let pages = panel_screen(width, height, 18, 6, 85, 0).pages;
+    fn panel_has_two_tabs_with_all_apps_scrollable_on_second_tab() {
+        for (width, height) in [(PANEL_WIDTH, PANEL_HEIGHT), (546.0, 488.0), (460.0, 420.0)] {
+            // Tab 0: Pinned + Recommended only.
+            let tab0 = panel_screen(width, height, 18, 6, 85, 0, 0.0);
+            assert_eq!(tab0.pages, 2, "panel must have exactly 2 tabs");
+            assert!(tab0.cells.iter().any(|(s, _)| matches!(s, Slot::Pinned(_))));
+            assert!(
+                tab0.cells
+                    .iter()
+                    .any(|(s, _)| matches!(s, Slot::Recommended(_)))
+            );
+            assert!(!tab0.cells.iter().any(|(s, _)| matches!(s, Slot::App(_))));
+
+            // Tab 1: All installed apps in one single scrollable view.
+            let tab1 = panel_screen(width, height, 18, 6, 85, 1, 0.0);
+            assert_eq!(tab1.pages, 2);
+            assert!(tab1.viewport.is_some());
+            assert!(tab1.max_scroll() > 0.0);
             let mut seen = Vec::new();
-            for page in 0..pages {
-                let laid = panel_screen(width, height, 18, 6, 85, page);
-                for (slot, area) in laid.cells {
-                    assert!(area.left >= 0.0 && area.left + area.width <= width + 0.5);
-                    if let Slot::App(i) = slot {
-                        seen.push(i);
-                    }
+            for (slot, area) in &tab1.cells {
+                assert!(area.left >= 0.0 && area.left + area.width <= width + 0.5);
+                if let Slot::App(i) = *slot {
+                    seen.push(i);
                 }
             }
             assert_eq!(seen, (0..85).collect::<Vec<_>>(), "{width}x{height}");
         }
+    }
+
+    #[test]
+    fn panel_dimensions_keep_2k_and_scale_1366x768() {
+        // 2560x1440 (2K) keeps full 640x660.
+        assert_eq!(
+            panel_dimensions(2560.0, 1410.0, 2536.0, 1290.0),
+            (PANEL_WIDTH, PANEL_HEIGHT)
+        );
+        // 1366x768 scales proportionally so it stays balanced above the dock.
+        let (w, h) = panel_dimensions(1366.0, 738.0, 1342.0, 624.0);
+        assert!(w <= 560.0 && w >= 480.0, "1366x768 width={w}");
+        assert!(h <= 520.0 && h >= 440.0, "1366x768 height={h}");
+    }
+
+    #[test]
+    fn power_menu_items_reflect_native_update_states() {
+        let normal = power_menu_items(PowerOptions::default());
+        assert_eq!(
+            normal,
+            vec![
+                Choice::Lock,
+                Choice::Sleep,
+                Choice::SignOut,
+                Choice::ShutDown,
+                Choice::Restart,
+            ]
+        );
+
+        let optional = power_menu_items(PowerOptions {
+            show_hibernate: true,
+            show_restart: true,
+            show_update_and_restart: true,
+            show_shut_down: true,
+            show_update_and_shut_down: true,
+        });
+        assert_eq!(
+            optional,
+            vec![
+                Choice::Lock,
+                Choice::Sleep,
+                Choice::Hibernate,
+                Choice::SignOut,
+                Choice::UpdateAndShutDown,
+                Choice::ShutDown,
+                Choice::UpdateAndRestart,
+                Choice::Restart,
+            ]
+        );
+
+        let mandatory = power_menu_items(PowerOptions {
+            show_hibernate: false,
+            show_restart: false,
+            show_update_and_restart: true,
+            show_shut_down: false,
+            show_update_and_shut_down: true,
+        });
+        assert_eq!(
+            mandatory,
+            vec![
+                Choice::Lock,
+                Choice::Sleep,
+                Choice::SignOut,
+                Choice::UpdateAndShutDown,
+                Choice::UpdateAndRestart,
+            ]
+        );
     }
 
     #[test]

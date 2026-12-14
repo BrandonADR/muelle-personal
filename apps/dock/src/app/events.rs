@@ -33,12 +33,12 @@ use super::{
     DRAG_CANCELLED, DRAG_TIMER, DROP_RUN, EDGE_TIMER, FULLSCREEN_TIMER, HEALTH_CHECK, HIDE_TIMER,
     HSHELL_FLASH, HSHELL_LANGUAGE, HSHELL_REDRAW, HSHELL_RUDEAPPACTIVATED, HSHELL_WINDOWACTIVATED,
     HSHELL_WINDOWCREATED, HSHELL_WINDOWDESTROYED, LAST_FRONT, LEAVE_TIMER, MASCOT_TIMER,
-    MENU_BAR_START, Outside, PBT_APMPOWERSTATUSCHANGE, PBT_APMRESUMEAUTOMATIC,
-    PBT_POWERSETTINGCHANGE, PINS_CHANGED, PINS_DELAY_MS, PINS_TIMER, PREVIEW_TIMER,
-    REFRESH_DELAY_MS, REFRESH_TIMER, SHELL_HOOK, SPI_SETWORKAREA, SPRING_TIMER, START_FROM_KEY,
-    SWITCHER_TIMER, SYNC_DELAY_MS, SYNC_TIMER, TASKBAR_CREATED, TASKBAR_DELAY_MS,
-    TASKBAR_PREFS_CHANGED, TASKBAR_TAKEN, TASKBAR_TIMER, TRIM_TIMER, UPDATE_TIMER, WELCOME_TIMER,
-    WM_MOUSELEAVE, WM_POWERBROADCAST, app_busy,
+    MENU_BAR_START, OSD_AUDIO_CHANGED, OSD_BRIGHTNESS_CHANGED, OSD_VOLUME_KEY, Outside,
+    PBT_APMPOWERSTATUSCHANGE, PBT_APMRESUMEAUTOMATIC, PBT_POWERSETTINGCHANGE, PINS_CHANGED,
+    PINS_DELAY_MS, PINS_TIMER, PREVIEW_TIMER, REFRESH_DELAY_MS, REFRESH_TIMER, SHELL_HOOK,
+    SPI_SETWORKAREA, SPRING_TIMER, START_FROM_KEY, SWITCHER_TIMER, SYNC_DELAY_MS, SYNC_TIMER,
+    TASKBAR_CREATED, TASKBAR_DELAY_MS, TASKBAR_PREFS_CHANGED, TASKBAR_TAKEN, TASKBAR_TIMER,
+    TRIM_TIMER, UPDATE_TIMER, WELCOME_TIMER, WM_MOUSELEAVE, WM_POWERBROADCAST, app_busy,
     feedback::query_bin_in_background,
     lifecycle::{is_tracked, main_window},
     with_app, with_app_then,
@@ -107,6 +107,7 @@ pub(super) unsafe extern "system" fn on_win_event(
             launcher::follow_panel(hwnd);
             launcher::hide_hidden_icons_tooltip(hwnd);
             taskbar::hide_ghost_popup(hwnd);
+            muelle_shell::osd_keys::hide_native_osd_window(hwnd);
             if app_busy() {
                 // Delivered during one of the app's own calls: keep the move
                 // for the timer's flush rather than drop it.
@@ -135,6 +136,7 @@ pub(super) unsafe extern "system" fn on_win_event(
             launcher::follow_hidden_icons(hwnd);
             launcher::follow_panel(hwnd);
             launcher::hide_hidden_icons_tooltip(hwnd);
+            muelle_shell::osd_keys::hide_native_osd_window(hwnd);
         }
     } else if event == EVENT_SYSTEM_MOVESIZEEND {
         if app_busy() {
@@ -220,6 +222,26 @@ fn press_menu_bar(app: &mut App, window: isize, x: f32, y: f32) -> Result<Option
     }
     if let Some(button) = on(app, window, |bar| bar.system_menu_button(x, y)) {
         return app.system_menu(button);
+    }
+    if app.config.control_center
+        && let Some((view, monitor, scale)) = on(app, window, |bar| bar.control_center_hit(x, y))
+    {
+        if let Some(bar) = &mut app.menubar {
+            let gfx = app.gfx.clone();
+            let _ = bar.dismiss_island(&gfx);
+        }
+        app.toggle_control_center(view, monitor, scale)?;
+        return Ok(None);
+    }
+    if app.config.notification_center
+        && let Some((monitor, scale)) = on(app, window, |bar| bar.notification_center_hit(x, y))
+    {
+        if let Some(bar) = &mut app.menubar {
+            let gfx = app.gfx.clone();
+            let _ = bar.dismiss_island(&gfx);
+        }
+        app.toggle_notification_center(monitor, scale)?;
+        return Ok(None);
     }
     let gfx = app.gfx.clone();
     let Some(primary) = &mut app.menubar else {
@@ -851,6 +873,9 @@ pub(super) unsafe extern "system" fn wndproc(
         START_FROM_KEY => with_app_then("tecla Windows", |app| {
             Ok(Some(Outside::OpenStart(app.pointer_start_anchor())))
         }),
+        OSD_VOLUME_KEY => with_app("volumen OSD", |app| app.on_osd_volume_key(w.0)),
+        OSD_AUDIO_CHANGED => with_app("audio OSD", App::on_osd_audio_changed),
+        OSD_BRIGHTNESS_CHANGED => with_app("brillo OSD", |app| app.on_osd_brightness(w.0 as u8)),
         crate::claude::CHANGED => menu_bar_claude_changed(),
         DOCK_MOVED => with_app("cambio de pantalla", |app| {
             app.set_moving(false);
@@ -1239,6 +1264,76 @@ pub(super) unsafe extern "system" fn wndproc(
         _ => return unsafe { DefWindowProcW(hwnd, msg, w, l) },
     }
     LRESULT(0)
+}
+
+pub fn osd_begin_fade() {
+    with_app("desvanecer OSD", App::osd_begin_fade);
+}
+
+pub fn osd_finish_hide() {
+    with_app("ocultar OSD", App::osd_finish_hide);
+}
+
+pub fn control_center_dismiss() {
+    with_app("cerrar centro de control", App::control_center_dismiss);
+}
+
+pub fn control_center_escape() {
+    with_app("escape centro de control", App::control_center_escape);
+}
+
+pub fn control_center_char(unit: u16) {
+    with_app("teclado centro de control", |app| {
+        app.control_center_char(unit)
+    });
+}
+
+pub fn control_center_press(x: f32, y: f32) {
+    with_app("clic centro de control", |app| {
+        app.control_center_press(x, y)
+    });
+}
+
+pub fn control_center_move(x: f32, y: f32) {
+    with_app("arrastre centro de control", |app| {
+        app.control_center_move(x, y)
+    });
+}
+
+pub fn control_center_release() {
+    with_app("soltar centro de control", App::control_center_release);
+}
+
+pub fn control_center_refresh_async(radio_bits: usize, bright_val: isize) {
+    with_app("actualizar centro de control", |app| {
+        app.control_center_refresh_async(radio_bits, bright_val)
+    });
+}
+
+pub fn notification_center_dismiss() {
+    with_app(
+        "cerrar centro de notificaciones",
+        App::notification_center_dismiss,
+    );
+}
+
+pub fn notification_center_press(x: f32, y: f32) {
+    with_app("clic centro de notificaciones", |app| {
+        app.notification_center_press(x, y)
+    });
+}
+
+pub fn notification_center_scroll(delta: i16) {
+    with_app("desplazar notificaciones", |app| {
+        app.notification_center_scroll(delta)
+    });
+}
+
+pub fn notification_center_refresh_async() {
+    with_app(
+        "actualizar notificaciones",
+        App::notification_center_refresh_async,
+    );
 }
 
 #[cfg(test)]

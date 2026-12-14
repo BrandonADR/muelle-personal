@@ -1337,6 +1337,27 @@ export function App() {
                 <Row icon={<SettingIcon name="start" />} label={t.autostart}>
                   <Toggle label={t.autostart} checked={autostart} onChange={changeAutostart} />
                 </Row>
+                <Row icon={<SettingIcon name="music" />} label={t.osd} hint={t.osdHint}>
+                  <Toggle
+                    label={t.osd}
+                    checked={config.osd ?? true}
+                    onChange={(osd) => update({ osd })}
+                  />
+                </Row>
+                <Row icon={<SettingIcon name="menu" />} label={t.controlCenter} hint={t.controlCenterHint}>
+                  <Toggle
+                    label={t.controlCenter}
+                    checked={config.controlCenter ?? true}
+                    onChange={(controlCenter) => update({ controlCenter })}
+                  />
+                </Row>
+                <Row icon={<SettingIcon name="menu" />} label={t.notificationCenter} hint={t.notificationCenterHint}>
+                  <Toggle
+                    label={t.notificationCenter}
+                    checked={config.notificationCenter ?? true}
+                    onChange={(notificationCenter) => update({ notificationCenter })}
+                  />
+                </Row>
                 <Row icon={<SettingIcon name="language" />} label={t.language}>
                   <Select<Language>
                     label={t.language}

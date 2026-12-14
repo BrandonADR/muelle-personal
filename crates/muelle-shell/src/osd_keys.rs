@@ -1,0 +1,344 @@
+//! Intercepting hardware volume keys so Muelle can draw its own macOS-style
+//! HUD instead of Windows' built-in volume flyout.
+//!
+//! Runs a lightweight low-level keyboard hook on a dedicated thread (just like
+//! `winkey.rs`) so nothing on the UI thread can delay typing. Dropping
+//! `OsdKeys` unhooks cleanly and gives the keys back to Windows.
+
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::thread::JoinHandle;
+
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+};
+use windows::Win32::System::Threading::{
+    GetCurrentThreadId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, VK_CAPITAL, VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CallNextHookEx, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetMessageW, GetWindowLongPtrW,
+    GetWindowRect, GetWindowThreadProcessId, HC_ACTION, IsWindowVisible, KBDLLHOOKSTRUCT, MSG,
+    PM_NOREMOVE, PeekMessageW, PostMessageW, PostThreadMessageW, SW_HIDE, SetWindowsHookExW,
+    ShowWindow, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN,
+    WM_SYSKEYUP, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+};
+use windows::core::{BOOL, PWSTR};
+
+static NATIVE_OSD_SUPPRESS: AtomicBool = AtomicBool::new(false);
+static CAPS_HELD: AtomicBool = AtomicBool::new(false);
+
+/// Enables or disables automatic hiding of Windows' native brightness/volume
+/// flyout (`XamlExplorerHostIslandWindow` / `NativeHWNDHost`) when Muelle's
+/// macOS-style OSD is active.
+pub fn set_suppress_native_osd(enabled: bool) {
+    NATIVE_OSD_SUPPRESS.store(enabled, Ordering::Release);
+}
+
+fn process_basename_lower(hwnd: HWND) -> Option<String> {
+    let mut pid = 0u32;
+    // SAFETY: Standard read-only PID query on a window handle.
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    }
+    if pid == 0 {
+        return None;
+    }
+    // SAFETY: Opens process with minimal query-only access and always closes handle.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()? };
+    let mut buf = [0u16; 260];
+    let mut len = buf.len() as u32;
+    let ok = unsafe {
+        QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
+        .is_ok()
+    };
+    unsafe {
+        let _ = CloseHandle(handle);
+    }
+    if !ok || len == 0 {
+        return None;
+    }
+    let full = String::from_utf16_lossy(&buf[..len as usize]);
+    full.rsplit(['\\', '/']).next().map(str::to_lowercase)
+}
+
+fn is_oem_osd_process(hwnd: HWND) -> bool {
+    let Some(exe) = process_basename_lower(hwnd) else {
+        return false;
+    };
+    matches!(
+        exe.as_str(),
+        "utility.exe"
+            | "lenovoutilityui.exe"
+            | "lenovohotkeys.exe"
+            | "fnhotkeyutility.exe"
+            | "tpfnf5.exe"
+            | "tposdsvc.exe"
+            | "osd.exe"
+            | "capslockosd.exe"
+    )
+}
+
+fn is_native_osd_window(hwnd: HWND) -> bool {
+    if hwnd.0.is_null() {
+        return false;
+    }
+    // SAFETY: Standard read-only Win32 queries on a top-level HWND.
+    unsafe {
+        if !IsWindowVisible(hwnd).as_bool() {
+            return false;
+        }
+        let mut buf = [0u16; 64];
+        let len = GetClassNameW(hwnd, &mut buf) as usize;
+        if len == 0 {
+            return false;
+        }
+        let class = String::from_utf16_lossy(&buf[..len]);
+        let is_win11 = class == "XamlExplorerHostIslandWindow";
+        let is_win10 = class == "NativeHWNDHost";
+        let is_oem = !is_win11 && !is_win10 && is_oem_osd_process(hwnd);
+        if !is_win11 && !is_win10 && !is_oem {
+            return false;
+        }
+
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        // Start Menu, Quick Settings, Search and Notification Center are
+        // activatable; hardware volume/brightness/Caps Lock pills are non-activating.
+        if (ex & WS_EX_NOACTIVATE.0) == 0 {
+            return false;
+        }
+        if (ex & (WS_EX_TOPMOST.0 | WS_EX_TOOLWINDOW.0)) == 0 {
+            return false;
+        }
+
+        let mut rect = RECT::default();
+        if GetWindowRect(hwnd, &mut rect).is_err() {
+            return false;
+        }
+        let w = rect.right - rect.left;
+        let h = rect.bottom - rect.top;
+        // Hardware confirmator / OEM OSD pills are compact; scale generously for 100%–250% DPI.
+        if !(50..=600).contains(&w) || !(24..=320).contains(&h) {
+            return false;
+        }
+
+        if is_win11 {
+            let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            let mut info = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if !GetMonitorInfoW(hmon, &mut info).as_bool() {
+                return false;
+            }
+            let mon = info.rcMonitor;
+            let mon_cx = (mon.left + mon.right) / 2;
+            let win_cx = (rect.left + rect.right) / 2;
+            let mon_mid_y = (mon.top + mon.bottom) / 2;
+            // Win11 brightness/volume pill sits centered near the bottom edge.
+            (win_cx - mon_cx).abs() <= 180 && rect.top >= mon_mid_y
+        } else {
+            true
+        }
+    }
+}
+
+/// Hides `hwnd` immediately if Muelle's OSD is enabled and `hwnd` matches
+/// Windows' native volume/brightness flyout pill.
+pub fn hide_native_osd_window(hwnd: HWND) {
+    if !NATIVE_OSD_SUPPRESS.load(Ordering::Acquire) {
+        return;
+    }
+    if is_native_osd_window(hwnd) {
+        // SAFETY: Standard Win32 ShowWindow(SW_HIDE) on the matched OSD flyout.
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+    }
+}
+
+/// Scans top-level windows once and hides Windows' native brightness/volume
+/// flyout if currently visible.
+pub fn hide_native_osd_scan() {
+    if !NATIVE_OSD_SUPPRESS.load(Ordering::Acquire) {
+        return;
+    }
+    unsafe extern "system" fn cb(hwnd: HWND, _: LPARAM) -> BOOL {
+        if is_native_osd_window(hwnd) {
+            // SAFETY: Standard Win32 ShowWindow(SW_HIDE) on the matched OSD flyout.
+            unsafe {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+            }
+        }
+        BOOL(1)
+    }
+    // SAFETY: Standard top-level EnumWindows scan.
+    unsafe {
+        let _ = EnumWindows(Some(cb), LPARAM(0));
+    }
+}
+
+/// `wParam` values posted to the target window.
+pub const VOLUME_UP: usize = 1;
+pub const VOLUME_DOWN: usize = 2;
+pub const VOLUME_MUTE: usize = 3;
+pub const CAPS_LOCK_ON: usize = 4;
+pub const CAPS_LOCK_OFF: usize = 5;
+
+thread_local! {
+    static TARGET: RefCell<(isize, u32)> = const { RefCell::new((0, 0)) };
+}
+
+fn volume_action(vk: u16) -> Option<usize> {
+    if vk == VK_VOLUME_UP.0 {
+        Some(VOLUME_UP)
+    } else if vk == VK_VOLUME_DOWN.0 {
+        Some(VOLUME_DOWN)
+    } else if vk == VK_VOLUME_MUTE.0 {
+        Some(VOLUME_MUTE)
+    } else {
+        None
+    }
+}
+
+unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 {
+        // SAFETY: For WH_KEYBOARD_LL with HC_ACTION, lparam points to KBDLLHOOKSTRUCT.
+        let event = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+        let vk = event.vkCode as u16;
+        let msg = wparam.0 as u32;
+        let pressed = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+        let released = msg == WM_KEYUP || msg == WM_SYSKEYUP;
+
+        // Observe Caps Lock without blocking it so Windows toggles state normally.
+        if vk == VK_CAPITAL.0 {
+            if pressed && !CAPS_HELD.swap(true, Ordering::AcqRel) {
+                // In WH_KEYBOARD_LL, GetKeyState reflects the state BEFORE this keydown toggles it.
+                let was_on = unsafe { (GetKeyState(i32::from(VK_CAPITAL.0)) & 1) != 0 };
+                let action = if !was_on { CAPS_LOCK_ON } else { CAPS_LOCK_OFF };
+                let (window, message) = TARGET.with_borrow(|t| *t);
+                if window != 0 {
+                    // SAFETY: Posting to the watching window, which may already be gone.
+                    unsafe {
+                        let _ = PostMessageW(
+                            Some(HWND(window as *mut _)),
+                            message,
+                            WPARAM(action),
+                            LPARAM(0),
+                        );
+                    }
+                }
+            } else if released {
+                CAPS_HELD.store(false, Ordering::Release);
+            }
+            return unsafe { CallNextHookEx(None, code, wparam, lparam) };
+        }
+
+        // Do not skip LLKHF_INJECTED: laptop Fn-key daemons (e.g. Lenovo Hotkeys)
+        // often inject VK_VOLUME_* events, and Muelle never injects them itself.
+        if let Some(action) = volume_action(vk) {
+            if pressed {
+                let (window, message) = TARGET.with_borrow(|t| *t);
+                if window != 0 {
+                    // SAFETY: Posting to the watching window, which may already be gone.
+                    unsafe {
+                        let _ = PostMessageW(
+                            Some(HWND(window as *mut _)),
+                            message,
+                            WPARAM(action),
+                            LPARAM(0),
+                        );
+                    }
+                }
+                return LRESULT(1);
+            }
+            if released {
+                return LRESULT(1);
+            }
+        }
+    }
+    // SAFETY: Pass every other event untouched.
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+/// Active volume-key hook on its own thread. Dropping it restores Windows' own
+/// volume flyout immediately.
+pub struct OsdKeys {
+    thread: u32,
+    join: Option<JoinHandle<()>>,
+}
+
+impl OsdKeys {
+    #[must_use]
+    pub fn new(window: isize, message: u32) -> Option<Self> {
+        let (tx, rx) = mpsc::channel();
+        let join = std::thread::Builder::new()
+            .name("muelle-osd-keys".into())
+            .spawn(move || {
+                // Ensure this thread has a message queue before signalling ready.
+                let mut msg = MSG::default();
+                // SAFETY: Peeks the thread's own queue to create it.
+                unsafe {
+                    let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+                }
+                TARGET.with_borrow_mut(|t| *t = (window, message));
+                // SAFETY: Installs a low-level keyboard hook on this thread.
+                let installed = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), None, 0) };
+                let Ok(handle) = installed else {
+                    let _ = tx.send(None);
+                    return;
+                };
+                // SAFETY: Returns this thread's identifier.
+                let id = unsafe { GetCurrentThreadId() };
+                let _ = tx.send(Some(id));
+                // SAFETY: Standard Win32 message loop for the hook thread.
+                unsafe {
+                    while GetMessageW(&mut msg, None, 0, 0).as_bool() {}
+                    let _ = UnhookWindowsHookEx(handle);
+                }
+                TARGET.with_borrow_mut(|t| *t = (0, 0));
+            })
+            .ok()?;
+
+        let thread = rx.recv().ok().flatten()?;
+        Some(Self {
+            thread,
+            join: Some(join),
+        })
+    }
+}
+
+impl Drop for OsdKeys {
+    fn drop(&mut self) {
+        // SAFETY: Posts WM_QUIT to our hook thread so its loop exits and unhooks.
+        unsafe {
+            let _ = PostThreadMessageW(self.thread, WM_QUIT, WPARAM(0), LPARAM(0));
+        }
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_only_volume_virtual_keys() {
+        assert_eq!(volume_action(VK_VOLUME_UP.0), Some(VOLUME_UP));
+        assert_eq!(volume_action(VK_VOLUME_DOWN.0), Some(VOLUME_DOWN));
+        assert_eq!(volume_action(VK_VOLUME_MUTE.0), Some(VOLUME_MUTE));
+        assert_eq!(volume_action(0x41), None); // 'A'
+    }
+}

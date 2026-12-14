@@ -290,6 +290,12 @@ pub struct Config {
     pub pinned_folders: Vec<PinnedFolder>,
     /// The search window, opened by its shortcut or the menu bar's button.
     pub search: SearchConfig,
+    /// macOS-style floating HUD for volume and brightness changes.
+    pub osd: bool,
+    /// macOS-style glass Control Center panel from the menu bar button.
+    pub control_center: bool,
+    /// macOS-style glass Notification Center + Calendar panel from the menu bar.
+    pub notification_center: bool,
     // Retired switches, whose saved values are ignored: the attention
     // indicator follows Windows' own "Show badges on taskbar apps"; icons
     // always bounce for attention; window previews always have a close
@@ -1052,6 +1058,9 @@ impl Default for Config {
             shortcuts_folder: None,
             pinned_folders: Vec::new(),
             search: SearchConfig::default(),
+            osd: true,
+            control_center: true,
+            notification_center: true,
         }
     }
 }

@@ -371,6 +371,13 @@ pub fn run() -> Result<()> {
             menu_open: false,
             start_open: false,
             win_key: None,
+            osd: None,
+            osd_keys: None,
+            brightness_watch: None,
+            osd_audio: None,
+            osd_last_volume: None,
+            control_center: None,
+            notification_center: None,
             mascot: None,
             companion: super::companion::State::default(),
             weather: super::weather::State::default(),
@@ -689,6 +696,7 @@ impl App {
         let started = Instant::now();
         self.apply_menu_bar_setting();
         self.watch_win_key();
+        self.sync_osd();
         // A dock that ended without exiting may have left Start's window on
         // another display.
         muelle_shell::launcher::restore_start_menu();

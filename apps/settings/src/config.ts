@@ -263,6 +263,12 @@ export interface Config {
   /** The folder shown at the right of the dock, whose contents open as a menu. */
   shortcutsFolder: string | null;
   search: SearchConfig;
+  /** macOS-style floating HUD for volume and brightness changes. */
+  osd?: boolean;
+  /** macOS-style glass Control Center panel from the menu bar button. */
+  controlCenter?: boolean;
+  /** macOS-style glass Notification Center and Calendar panel from the menu bar. */
+  notificationCenter?: boolean;
   menuBarCircle?: boolean;
   menuBarCircleMenu?: boolean;
   menuBarIcon?: MenuBarIcon;

@@ -674,7 +674,13 @@ impl Renderer {
         };
         // The icon's place in its cell, with room for its shadow.
         let icon_size = launch.icon_size();
-        let top_pad = if launch.panel { 8.0 } else { 10.0 };
+        let top_pad = if icon_size < 42.0 {
+            5.0
+        } else if icon_size < 60.0 {
+            8.0
+        } else {
+            10.0
+        };
         let side = icon_size + 2.0 * LIFT_ROOM;
         let at = (
             (area.left + (area.width - side) / 2.0) * scale,

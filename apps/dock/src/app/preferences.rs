@@ -261,10 +261,27 @@ impl App {
         self.sync_thumbnails();
         self.apply_menu_bar_setting();
         self.watch_win_key();
+        self.sync_osd();
+        if !self.config.control_center {
+            self.control_center = None;
+        }
+        if !self.config.notification_center {
+            self.notification_center = None;
+        }
         self.update_menu_bar_app()?;
         self.calm_windows();
         if appearance_changed {
             self.recover_dock_backdrops()?;
+            if let Some(cc) = self.control_center.as_mut()
+                && cc.is_visible()
+            {
+                let _ = cc.render(&self.gfx);
+            }
+            if let Some(nc) = self.notification_center.as_mut()
+                && nc.is_visible()
+            {
+                let _ = nc.render(&self.gfx);
+            }
         } else {
             self.refresh()?;
         }

@@ -1,6 +1,8 @@
 //! What the launcher shows while it is open.
 
-use crate::launchpad::{self, ICON, PANEL_ICON, Popup, SEARCH_TOP, Screen, Slot};
+use muelle_shell::session::PowerOptions;
+
+use crate::launchpad::{self, ICON, PanelMetrics, Popup, SEARCH_TOP, Screen, Slot};
 use crate::search::Entry;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,6 +32,8 @@ pub struct Launch {
     pub recommended: Vec<(Entry, String)>,
     pub apps: Vec<Entry>,
     pub page: usize,
+    /// Vertical scroll offset (logical px) used by the single-tab floating panel.
+    pub scroll: f32,
     pub selected: Option<Slot>,
     pub popup: Option<Popup>,
     /// The menu item waiting for a second click.
@@ -39,6 +43,8 @@ pub struct Launch {
     pub show_hidden: bool,
     /// The app whose icon is off its place on the grid.
     pub hold: Option<(Slot, Held)>,
+    /// Native Windows power options (reflecting pending Windows Updates / Hibernate).
+    pub power_options: PowerOptions,
 }
 
 impl Launch {
@@ -51,6 +57,7 @@ impl Launch {
                 self.recommended.len(),
                 self.apps.len(),
                 self.page,
+                self.scroll,
             )
         } else {
             launchpad::screen(
@@ -64,8 +71,48 @@ impl Launch {
         }
     }
 
+    /// Scrolls the floating panel vertically by `delta` logical pixels.
+    /// Returns `true` if the scroll position changed.
+    pub fn scroll_by(&mut self, delta: f32) -> bool {
+        if !self.panel {
+            return false;
+        }
+        let max = self.screen().max_scroll();
+        let next = (self.scroll + delta).clamp(0.0, max);
+        if (next - self.scroll).abs() < 0.5 {
+            return false;
+        }
+        self.scroll = next;
+        true
+    }
+
+    /// Adjusts `scroll` so `slot` is comfortably visible inside the panel viewport.
+    pub fn ensure_visible(&mut self, slot: Slot) {
+        if !self.panel {
+            return;
+        }
+        let screen = self.screen();
+        let (Some((vt, vb)), Some(area)) = (screen.viewport, screen.area(slot)) else {
+            return;
+        };
+        let max = screen.max_scroll();
+        if area.top < vt {
+            self.scroll = (self.scroll - (vt - area.top)).clamp(0.0, max);
+        } else if area.top + area.height > vb {
+            self.scroll = (self.scroll + (area.top + area.height - vb)).clamp(0.0, max);
+        }
+    }
+
     pub fn icon_size(&self) -> f32 {
-        if self.panel { PANEL_ICON } else { ICON }
+        if self.panel {
+            PanelMetrics::for_size(self.width, self.height).icon_size
+        } else {
+            ICON
+        }
+    }
+
+    pub fn panel_metrics(&self) -> PanelMetrics {
+        PanelMetrics::for_size(self.width, self.height)
     }
 
     /// Where the results panel of a search goes.
@@ -88,9 +135,16 @@ impl Launch {
 
     pub fn turn(&mut self, pages: isize) {
         let last = self.screen().pages.saturating_sub(1);
-        self.page = self.page.saturating_add_signed(pages).min(last);
-        self.selected = None;
-        self.hold = None;
+        let next = self.page.saturating_add_signed(pages).min(last);
+        if next != self.page {
+            self.page = next;
+            self.scroll = 0.0;
+            self.selected = None;
+            self.hold = None;
+        } else if self.panel {
+            let max = self.screen().max_scroll();
+            self.scroll = self.scroll.clamp(0.0, max);
+        }
     }
 
     /// Lets go of the icon whose menu has closed, or which was `released`

@@ -396,6 +396,253 @@ impl App {
         }
     }
 
+    /// Enables or tears down the macOS-style volume & brightness HUD hooks.
+    pub(super) fn sync_osd(&mut self) {
+        muelle_shell::osd_keys::set_suppress_native_osd(self.config.osd);
+        if !self.config.osd {
+            self.osd_keys = None;
+            self.brightness_watch = None;
+            self.osd_audio = None;
+            self.osd_last_volume = None;
+            self.osd = None;
+            return;
+        }
+        if self.osd_keys.is_none() {
+            self.osd_keys =
+                muelle_shell::osd_keys::OsdKeys::new(self.input.0 as isize, super::OSD_VOLUME_KEY);
+        }
+        if self.brightness_watch.is_none() {
+            self.brightness_watch = muelle_shell::brightness::BrightnessWatch::new(
+                self.input.0 as isize,
+                super::OSD_BRIGHTNESS_CHANGED,
+            );
+        }
+        if self.osd_audio.is_none() {
+            let mut audio = muelle_shell::status::AudioWatch::new(
+                self.input.0 as isize,
+                super::OSD_AUDIO_CHANGED,
+            );
+            self.osd_last_volume = audio
+                .as_mut()
+                .and_then(muelle_shell::status::AudioWatch::volume);
+            self.osd_audio = audio;
+        }
+    }
+
+    pub(super) fn on_osd_volume_key(&mut self, action: usize) -> Result<()> {
+        if !self.config.osd {
+            return Ok(());
+        }
+        if action == muelle_shell::osd_keys::CAPS_LOCK_ON
+            || action == muelle_shell::osd_keys::CAPS_LOCK_OFF
+        {
+            let on = action == muelle_shell::osd_keys::CAPS_LOCK_ON;
+            muelle_shell::osd_keys::hide_native_osd_scan();
+            let _ = std::thread::spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(60));
+                muelle_shell::osd_keys::hide_native_osd_scan();
+            });
+            return self.show_osd(crate::osd::OsdKind::CapsLock(on));
+        }
+        let volume = match action {
+            muelle_shell::osd_keys::VOLUME_UP => muelle_shell::status::step_volume(1),
+            muelle_shell::osd_keys::VOLUME_DOWN => muelle_shell::status::step_volume(-1),
+            muelle_shell::osd_keys::VOLUME_MUTE => muelle_shell::status::toggle_mute_default(),
+            _ => None,
+        };
+        if let Some(volume) = volume {
+            self.osd_last_volume = Some(volume);
+            self.show_osd(crate::osd::OsdKind::Volume(volume))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn on_osd_audio_changed(&mut self) -> Result<()> {
+        if !self.config.osd {
+            return Ok(());
+        }
+        let Some(volume) = self
+            .osd_audio
+            .as_mut()
+            .and_then(muelle_shell::status::AudioWatch::volume)
+        else {
+            return Ok(());
+        };
+        if self.osd_last_volume == Some(volume) {
+            return Ok(());
+        }
+        self.osd_last_volume = Some(volume);
+        self.show_osd(crate::osd::OsdKind::Volume(volume))
+    }
+
+    pub(super) fn on_osd_brightness(&mut self, percent: u8) -> Result<()> {
+        if !self.config.osd {
+            return Ok(());
+        }
+        muelle_shell::osd_keys::hide_native_osd_scan();
+        let _ = std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            muelle_shell::osd_keys::hide_native_osd_scan();
+        });
+        self.show_osd(crate::osd::OsdKind::Brightness(percent.min(100)))
+    }
+
+    fn show_osd(&mut self, kind: crate::osd::OsdKind) -> Result<()> {
+        let mut point = POINT::default();
+        // SAFETY: Reads the current cursor coordinates into a local struct.
+        let cursor_monitor = unsafe {
+            windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut point)
+                .ok()
+                .and_then(|()| muelle_shell::system::monitor_at(point))
+        };
+        let (screen, scale) = if let Some(m) = cursor_monitor {
+            (m.screen, m.scale)
+        } else if let Some(stage) = self.stage.as_ref() {
+            (stage.key.screen, stage.scale)
+        } else {
+            return Ok(());
+        };
+        if self.osd.is_none() {
+            self.osd = Some(crate::osd::Osd::new(&self.gfx)?);
+        }
+        if let Some(osd) = self.osd.as_mut() {
+            osd.show(kind, &self.gfx, screen, scale)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn osd_begin_fade(&mut self) -> Result<()> {
+        if let Some(osd) = self.osd.as_mut() {
+            osd.begin_fade(&self.gfx);
+        }
+        Ok(())
+    }
+
+    pub(super) fn osd_finish_hide(&mut self) -> Result<()> {
+        if let Some(osd) = self.osd.as_mut() {
+            osd.hide();
+        }
+        Ok(())
+    }
+
+    pub(super) fn toggle_control_center(
+        &mut self,
+        view: crate::control_center::PanelView,
+        monitor: windows::Win32::Foundation::RECT,
+        scale: f32,
+    ) -> Result<()> {
+        if let Some(nc) = self.notification_center.as_mut() {
+            nc.hide();
+        }
+        if self.control_center.is_none() {
+            self.control_center = Some(crate::control_center::ControlCenter::new(&self.gfx)?);
+        }
+        if let Some(cc) = self.control_center.as_mut() {
+            cc.toggle(&self.gfx, view, monitor, scale)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn control_center_dismiss(&mut self) -> Result<()> {
+        if let Some(cc) = self.control_center.as_mut() {
+            cc.hide();
+        }
+        Ok(())
+    }
+
+    pub(super) fn control_center_escape(&mut self) -> Result<()> {
+        if let Some(cc) = self.control_center.as_mut() {
+            cc.on_escape(&self.gfx)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn control_center_char(&mut self, unit: u16) -> Result<()> {
+        if let Some(cc) = self.control_center.as_mut() {
+            cc.on_char(&self.gfx, unit)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn control_center_press(&mut self, x: f32, y: f32) -> Result<()> {
+        if let Some(cc) = self.control_center.as_mut() {
+            cc.on_press(&self.gfx, x, y)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn control_center_move(&mut self, x: f32, y: f32) -> Result<()> {
+        if let Some(cc) = self.control_center.as_mut() {
+            cc.on_move(&self.gfx, x, y)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn control_center_release(&mut self) -> Result<()> {
+        if let Some(cc) = self.control_center.as_mut() {
+            cc.on_release();
+        }
+        Ok(())
+    }
+
+    pub(super) fn control_center_refresh_async(
+        &mut self,
+        radio_bits: usize,
+        bright_val: isize,
+    ) -> Result<()> {
+        if let Some(cc) = self.control_center.as_mut() {
+            cc.apply_async_state(&self.gfx, radio_bits, bright_val)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn toggle_notification_center(
+        &mut self,
+        monitor: windows::Win32::Foundation::RECT,
+        scale: f32,
+    ) -> Result<()> {
+        if let Some(cc) = self.control_center.as_mut() {
+            cc.hide();
+        }
+        if self.notification_center.is_none() {
+            self.notification_center = Some(crate::notification_center::NotificationCenter::new(
+                &self.gfx,
+            )?);
+        }
+        if let Some(nc) = self.notification_center.as_mut() {
+            nc.toggle(&self.gfx, monitor, scale)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn notification_center_dismiss(&mut self) -> Result<()> {
+        if let Some(nc) = self.notification_center.as_mut() {
+            nc.hide();
+        }
+        Ok(())
+    }
+
+    pub(super) fn notification_center_press(&mut self, x: f32, y: f32) -> Result<()> {
+        if let Some(nc) = self.notification_center.as_mut() {
+            nc.on_press(&self.gfx, x, y)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn notification_center_scroll(&mut self, delta: i16) -> Result<()> {
+        if let Some(nc) = self.notification_center.as_mut() {
+            nc.on_scroll(&self.gfx, delta)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn notification_center_refresh_async(&mut self) -> Result<()> {
+        if let Some(nc) = self.notification_center.as_mut() {
+            nc.apply_async_notifications(&self.gfx)?;
+        }
+        Ok(())
+    }
+
     /// Where Start opens for the Windows key: beside the Start icon of the
     /// dock on the pointer's display, or of the dock coming out there with
     /// Start, or else over that display's bottom edge.

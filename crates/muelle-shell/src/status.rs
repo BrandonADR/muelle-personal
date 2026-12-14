@@ -137,6 +137,12 @@ fn airplane_mode() -> bool {
     read.is_ok() && value == 1
 }
 
+/// Returns whether Windows' system-wide airplane mode is currently on.
+#[must_use]
+pub fn is_airplane_mode() -> bool {
+    airplane_mode()
+}
+
 /// Posts `message` when airplane mode is turned on or off. Turning it on
 /// while already offline changes no connection, so the network watch alone
 /// would miss it.
@@ -357,6 +363,113 @@ impl Drop for AudioWatch {
                 .enumerator
                 .UnregisterEndpointNotificationCallback(&self.devices);
         }
+    }
+}
+
+/// Maps a 0–100 volume percentage to the next 16-segment macOS HUD step.
+#[must_use]
+pub fn next_osd_volume_step(percent: u8, direction: i8) -> u8 {
+    let current_step = ((u16::from(percent.min(100)) * 16 + 50) / 100) as i16;
+    let next_step = (current_step + i16::from(direction.signum())).clamp(0, 16) as u16;
+    ((next_step * 100 + 8) / 16).min(100) as u8
+}
+
+fn volume_from_scalar(level: f32, muted: bool) -> Volume {
+    let percent = (level.clamp(0.0, 1.0) * 100.0).round() as u8;
+    let step = match level {
+        l if l < 0.01 => 0,
+        l if l < 0.34 => 1,
+        l if l < 0.67 => 2,
+        _ => 3,
+    };
+    Volume {
+        muted,
+        level: step,
+        percent,
+    }
+}
+
+fn default_endpoint_volume() -> Option<IAudioEndpointVolume> {
+    // SAFETY: Caller runs on a COM-initialized thread (UI thread).
+    unsafe {
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+        let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
+        device
+            .Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)
+            .ok()
+    }
+}
+
+/// Steps the default output volume by one 16-segment HUD increment (`+1` or `-1`).
+/// Works even when the menu bar is disabled.
+#[must_use]
+pub fn step_volume(direction: i8) -> Option<Volume> {
+    let endpoint = default_endpoint_volume()?;
+    // SAFETY: Valid COM endpoint on this thread.
+    unsafe {
+        let current = endpoint.GetMasterVolumeLevelScalar().ok()?;
+        let muted = endpoint.GetMute().ok()?.as_bool();
+        let current_pct = (current.clamp(0.0, 1.0) * 100.0).round() as u8;
+        let target_pct = next_osd_volume_step(current_pct, direction);
+        let target = f32::from(target_pct) / 100.0;
+        endpoint
+            .SetMasterVolumeLevelScalar(target, std::ptr::null())
+            .ok()?;
+        let now_muted = if direction > 0 && muted {
+            let _ = endpoint.SetMute(false, std::ptr::null());
+            false
+        } else {
+            muted
+        };
+        Some(volume_from_scalar(target, now_muted))
+    }
+}
+
+/// Toggles mute on the default audio output and returns the new volume state.
+#[must_use]
+pub fn toggle_mute_default() -> Option<Volume> {
+    let endpoint = default_endpoint_volume()?;
+    // SAFETY: Valid COM endpoint on this thread.
+    unsafe {
+        let level = endpoint.GetMasterVolumeLevelScalar().ok()?;
+        let next_muted = !endpoint.GetMute().ok()?.as_bool();
+        endpoint.SetMute(next_muted, std::ptr::null()).ok()?;
+        Some(volume_from_scalar(level, next_muted))
+    }
+}
+
+/// Reads the current default output volume without needing an `AudioWatch`.
+#[must_use]
+pub fn get_volume() -> Option<Volume> {
+    let endpoint = default_endpoint_volume()?;
+    // SAFETY: Valid COM endpoint on this thread.
+    unsafe {
+        let level = endpoint.GetMasterVolumeLevelScalar().ok()?;
+        let muted = endpoint.GetMute().ok()?.as_bool();
+        Some(volume_from_scalar(level, muted))
+    }
+}
+
+/// Sets the default output volume to `percent` (0–100) and unmutes if > 0.
+#[must_use]
+pub fn set_volume_percent(percent: u8) -> Option<Volume> {
+    let endpoint = default_endpoint_volume()?;
+    let clamped = percent.min(100);
+    let scalar = f32::from(clamped) / 100.0;
+    // SAFETY: Valid COM endpoint on this thread.
+    unsafe {
+        endpoint
+            .SetMasterVolumeLevelScalar(scalar, std::ptr::null())
+            .ok()?;
+        let muted = endpoint.GetMute().ok()?.as_bool();
+        let now_muted = if clamped > 0 && muted {
+            let _ = endpoint.SetMute(false, std::ptr::null());
+            false
+        } else {
+            muted
+        };
+        Some(volume_from_scalar(scalar, now_muted))
     }
 }
 

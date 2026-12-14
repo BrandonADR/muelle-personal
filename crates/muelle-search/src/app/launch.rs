@@ -132,12 +132,14 @@ impl App {
             recommended: self.recommended(),
             apps: Vec::new(),
             page: 0,
+            scroll: 0.0,
             selected: None,
             popup: None,
             confirming: None,
             user: user_name(),
             show_hidden: false,
             hold: None,
+            power_options: session::power_options(),
         });
         self.list_apps();
     }
@@ -226,16 +228,38 @@ impl App {
         self.launch.is_some() && self.field.is_empty()
     }
 
-    /// Turns a page once the wheel has moved a notch. Touchpads send many
-    /// small steps, so each turn is given time to be seen before the next.
-    pub(super) fn page_wheel(&mut self, onward: i32) -> Action {
+    /// Scrolls vertically inside the active panel tab (and switches between
+    /// the 2 tabs on horizontal wheel or when scrolling past tab 0), or turns
+    /// pages in full-screen Launchpad.
+    pub(super) fn page_wheel(&mut self, onward: i32, sideways: bool) -> Action {
+        let Some(launch) = &mut self.launch else {
+            return Action::None;
+        };
+        if launch.panel && !sideways {
+            launch.popup = None;
+            let step = onward as f32 / NOTCH as f32 * 58.0;
+            if launch.scroll_by(step) {
+                return Action::Redraw;
+            }
+            // On the main tab (Pinned + Recommended), scrolling down when already
+            // at the bottom flips to the second tab (All apps).
+            if launch.page == 0
+                && onward > 0
+                && !self.turned.is_some_and(|at| at.elapsed() < TURN_PAUSE)
+            {
+                let prev = launch.page;
+                launch.turn(1);
+                if launch.page != prev {
+                    self.turned = Some(Instant::now());
+                    return Action::Redraw;
+                }
+            }
+            return Action::None;
+        }
         if self.turned.is_some_and(|at| at.elapsed() < TURN_PAUSE) {
             return Action::None;
         }
         self.wheel += onward;
-        let Some(launch) = &mut self.launch else {
-            return Action::None;
-        };
         if self.wheel.abs() < NOTCH {
             return Action::None;
         }
@@ -270,7 +294,15 @@ impl App {
             VK_UP => (0, -1),
             VK_DOWN => (0, 1),
             VK_PRIOR | VK_NEXT => {
-                launch.turn(if key == VK_NEXT { 1 } else { -1 });
+                if launch.panel {
+                    let screen = launch.screen();
+                    let page_h = screen.viewport.map_or(240.0, |(vt, vb)| (vb - vt) * 0.85);
+                    if !launch.scroll_by(if key == VK_NEXT { page_h } else { -page_h }) {
+                        launch.turn(if key == VK_NEXT { 1 } else { -1 });
+                    }
+                } else {
+                    launch.turn(if key == VK_NEXT { 1 } else { -1 });
+                }
                 return Some(Action::Redraw);
             }
             VK_ESCAPE => return Some(Action::Hide),
@@ -281,6 +313,9 @@ impl App {
             _ => return None,
         };
         launch.selected = launch.screen().neighbour(launch.selected, dx, dy);
+        if let Some(slot) = launch.selected {
+            launch.ensure_visible(slot);
+        }
         Some(Action::Redraw)
     }
 
@@ -329,10 +364,14 @@ impl App {
         let Some(launch) = &mut self.launch else {
             return Action::None;
         };
-        match launch.screen().at(x, y) {
+        let screen = launch.screen();
+        match screen.at(x, y) {
             Some(Slot::Search) => Action::None,
             Some(Slot::Page(page)) => {
-                launch.page = page;
+                if launch.page != page {
+                    launch.page = page;
+                    launch.scroll = 0.0;
+                }
                 launch.selected = None;
                 Action::Redraw
             }
@@ -340,14 +379,10 @@ impl App {
             Some(Slot::Power) => {
                 launch.confirming = None;
                 launch.hold = None;
+                let opts = session::power_options();
+                launch.power_options = opts;
                 launch.popup = Some(Popup {
-                    items: vec![
-                        Choice::Lock,
-                        Choice::Sleep,
-                        Choice::SignOut,
-                        Choice::Restart,
-                        Choice::ShutDown,
-                    ],
+                    items: launchpad::power_menu_items(opts),
                     at: (x, y - 8.0),
                     hovered: None,
                 });
@@ -503,9 +538,12 @@ impl App {
         let power: fn() -> windows::core::Result<()> = match choice {
             Choice::Lock => session::lock,
             Choice::Sleep => session::sleep,
+            Choice::Hibernate => session::hibernate,
             Choice::SignOut => session::sign_out,
             Choice::Restart => session::restart,
+            Choice::UpdateAndRestart => session::update_and_restart,
             Choice::ShutDown => session::shut_down,
+            Choice::UpdateAndShutDown => session::update_and_shut_down,
             Choice::Pin(target) | Choice::Unpin(target) => {
                 if let Some(launch) = &mut self.launch {
                     let pinned = launch.pinned.iter().any(|e| e.target == target);

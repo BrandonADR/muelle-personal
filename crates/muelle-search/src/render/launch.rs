@@ -6,7 +6,7 @@ use windows::core::Result;
 use windows_numerics::Matrix3x2;
 
 use super::{Layout, Painter, View, color, glyph, rect};
-use crate::launchpad::{self, Area, Choice, Heading, PANEL_FOOTER_HEIGHT, Slot};
+use crate::launchpad::{self, Area, Choice, Heading, Slot};
 use crate::search::{Entry, Kind};
 use crate::state::Launch;
 use crate::strings::Strings;
@@ -29,9 +29,12 @@ fn label(choice: &Choice, strings: &Strings) -> &'static str {
     match choice {
         Choice::Lock => strings.lock,
         Choice::Sleep => strings.sleep,
+        Choice::Hibernate => strings.hibernate,
         Choice::SignOut => strings.sign_out,
         Choice::Restart => strings.restart,
+        Choice::UpdateAndRestart => strings.update_and_restart,
         Choice::ShutDown => strings.shut_down,
+        Choice::UpdateAndShutDown => strings.update_and_shut_down,
         Choice::Pin(_) => strings.pin,
         Choice::Unpin(_) => strings.unpin,
         Choice::Open(_) => strings.open,
@@ -84,20 +87,25 @@ impl Painter<'_> {
         }
 
         if launch.panel {
-            let divider_y = launch.height - PANEL_FOOTER_HEIGHT;
+            let m = launch.panel_metrics();
+            let divider_y = launch.height - m.footer_h;
             self.fill(
-                rect(24.0, divider_y, launch.width - 24.0, divider_y + 1.0),
+                rect(m.pad, divider_y, launch.width - m.pad, divider_y + 1.0),
                 0.0,
                 self.palette.line,
             );
         }
 
-        // What stays put while the pages slide past.
-        for &(slot, area) in &launch.screen().cells {
+        // What stays put while the pages slide past (or scroll).
+        let screen = launch.screen();
+        for &(slot, area) in &screen.cells {
             match slot {
                 Slot::Search => self.draw_pill(view, area),
                 Slot::Page(i) => {
-                    let (x, y) = (area.left + 7.0, area.top + 7.0);
+                    let (x, y) = (
+                        area.left + (area.width - 8.0) / 2.0,
+                        area.top + (area.height - 8.0) / 2.0,
+                    );
                     let dot = if i == launch.page {
                         self.palette.text
                     } else {
@@ -106,25 +114,42 @@ impl Painter<'_> {
                     self.fill(rect(x, y, x + 8.0, y + 8.0), 4.0, dot);
                 }
                 Slot::User => {
-                    let (x, y) = (area.left, area.top + 4.0);
-                    self.fill(rect(x, y, x + 36.0, y + 36.0), 18.0, self.palette.chip);
+                    let avatar = (area.height - 6.0).clamp(28.0, 36.0);
+                    let x = area.left;
+                    let y = area.top + (area.height - avatar) / 2.0;
+                    self.fill(
+                        rect(x, y, x + avatar, y + avatar),
+                        avatar / 2.0,
+                        self.palette.chip,
+                    );
                     let initial: String = launch.user.chars().take(1).collect();
                     self.text(
                         &initial.to_uppercase(),
                         &self.formats.label,
-                        rect(x, y, x + 36.0, y + 36.0),
+                        rect(x, y, x + avatar, y + avatar),
                         self.palette.text,
                     );
                     self.text(
                         &launch.user,
                         &self.formats.name,
-                        rect(x + 48.0, y, area.left + area.width, y + 36.0),
+                        rect(x + avatar + 10.0, y, area.left + area.width, y + avatar),
                         self.palette.text,
                     );
                 }
                 Slot::Power => {
                     self.fill(of(area), area.height / 2.0, self.palette.chip);
                     self.text("\u{E7E8}", &self.formats.glyph, of(area), self.palette.text);
+                    if launch.power_options.has_pending_update() {
+                        // Windows 11-style amber update indicator dot on the power button.
+                        let dot = 8.0;
+                        let dx = area.left + area.width - dot - 2.0;
+                        let dy = area.top + 2.0;
+                        self.fill(
+                            rect(dx, dy, dx + dot, dy + dot),
+                            dot / 2.0,
+                            color(245, 158, 11, 1.0),
+                        );
+                    }
                 }
                 Slot::Pinned(_) | Slot::Recommended(_) | Slot::App(_) => {}
             }
@@ -132,13 +157,27 @@ impl Painter<'_> {
         Ok(())
     }
 
-    /// The apps and files of one page, and any menu open over them, on a layer
-    /// of their own.
+    /// The apps and files of one page (or the single scrollable viewport in
+    /// panel mode), and any menu open over them, on a layer of their own.
     pub(super) fn draw_page(&mut self, view: &View, launch: &Launch) -> Result<()> {
         // SAFETY: Drawing on the surface of the frame in progress.
         unsafe { self.target.surface.Clear(Some(&color(0, 0, 0, 0.0))) };
         let screen = launch.screen();
+        let clip = screen.viewport;
+        if let Some((vt, vb)) = clip {
+            // SAFETY: Paired with PopAxisAlignedClip below on the same surface.
+            unsafe {
+                self.target
+                    .surface
+                    .PushAxisAlignedClip(&rect(0.0, vt, launch.width, vb), Default::default());
+            }
+        }
+        let visible =
+            |area: Area| clip.is_none_or(|(vt, vb)| area.top + area.height >= vt && area.top <= vb);
         for &(heading, area) in &screen.headings {
+            if !visible(area) {
+                continue;
+            }
             let title = match heading {
                 Heading::Pinned => view.strings.pinned,
                 Heading::Recommended => view.strings.recommended,
@@ -149,6 +188,9 @@ impl Painter<'_> {
         let lifted = launch.hold.map(|(slot, _)| slot);
         let icon_size = launch.icon_size();
         for &(slot, area) in &screen.cells {
+            if !visible(area) {
+                continue;
+            }
             let selected = launch.selected == Some(slot);
             // A held app's icon is drawn on a layer of its own.
             let held = lifted == Some(slot);
@@ -165,6 +207,27 @@ impl Painter<'_> {
                     }
                 }
                 _ => {}
+            }
+        }
+        if let Some((vt, vb)) = clip {
+            // SAFETY: Matches PushAxisAlignedClip above.
+            unsafe { self.target.surface.PopAxisAlignedClip() };
+            // Sleek vertical scrollbar thumb along the right edge when scrollable.
+            let vh = vb - vt;
+            let max_scroll = screen.max_scroll();
+            if max_scroll > 0.5 && vh > 0.0 {
+                let thumb = (vh * vh / screen.content_height).clamp(28.0, vh);
+                let offset = (vh - thumb) * (launch.scroll / max_scroll).clamp(0.0, 1.0);
+                self.fill(
+                    rect(
+                        launch.width - 8.0,
+                        vt + offset,
+                        launch.width - 4.0,
+                        vt + offset + thumb,
+                    ),
+                    2.0,
+                    self.palette.faint,
+                );
             }
         }
         self.draw_popup(view, launch);
@@ -221,7 +284,13 @@ impl Painter<'_> {
         held: bool,
         faded: bool,
     ) -> Result<()> {
-        let top_pad = if icon_size < 60.0 { 8.0 } else { 10.0 };
+        let top_pad = if icon_size < 42.0 {
+            5.0
+        } else if icon_size < 60.0 {
+            8.0
+        } else {
+            10.0
+        };
         let left = area.left + (area.width - icon_size) / 2.0;
         let icon = rect(
             left,
@@ -230,7 +299,13 @@ impl Painter<'_> {
             area.top + top_pad + icon_size,
         );
         if selected && !held {
-            let pad = if icon_size < 60.0 { 6.0 } else { 8.0 };
+            let pad = if icon_size < 42.0 {
+                4.0
+            } else if icon_size < 60.0 {
+                6.0
+            } else {
+                8.0
+            };
             let corner = if icon_size < 60.0 { 12.0 } else { 18.0 };
             let around = rect(
                 icon.left - pad,
@@ -254,11 +329,12 @@ impl Painter<'_> {
                 self.palette.text,
             );
         }
+        let label_top = icon.bottom + if icon_size < 42.0 { 3.0 } else { 4.0 };
         let name = rect(
             area.left + 4.0,
-            icon.bottom + 4.0,
+            label_top,
             area.left + area.width - 4.0,
-            icon.bottom + 24.0,
+            (label_top + 22.0).min(area.top + area.height),
         );
         let ink = if faded {
             self.palette.faint
@@ -294,7 +370,14 @@ impl Painter<'_> {
                 self.palette.chip,
             );
         }
-        let icon = rect(left + 10.0, top + 10.0, left + 42.0, top + 42.0);
+        let icon_side = (area.height - 14.0).clamp(24.0, 32.0);
+        let icon_top = top + (area.height - icon_side) / 2.0;
+        let icon = rect(
+            left + 10.0,
+            icon_top,
+            left + 10.0 + icon_side,
+            icon_top + icon_side,
+        );
         if !self.draw_icon(&launchpad::large(&file.target), icon)? {
             self.text(
                 glyph(Kind::File),
@@ -303,16 +386,18 @@ impl Painter<'_> {
                 self.palette.text,
             );
         }
+        let text_left = icon.right + 10.0;
+        let mid = top + area.height * 0.54;
         self.text(
             &file.name,
             &self.formats.name,
-            rect(left + 54.0, top + 5.0, right - 8.0, top + 28.0),
+            rect(text_left, top + 3.0, right - 8.0, mid),
             self.palette.text,
         );
         self.text(
             when,
             &self.formats.detail,
-            rect(left + 54.0, top + 27.0, right - 8.0, top + 45.0),
+            rect(text_left, mid - 1.0, right - 8.0, top + area.height - 3.0),
             self.palette.muted,
         );
         Ok(())
@@ -421,10 +506,24 @@ impl Painter<'_> {
                 _ if launch.confirming == Some(index) => view.strings.confirm.to_string(),
                 _ => label(choice, view.strings).to_string(),
             };
+            let text_left = if choice.installs_updates() && launch.confirming != Some(index) {
+                let dot = 7.0;
+                let dx = row.left + 12.0;
+                let dy = row.top + (row.height - dot) / 2.0;
+                let dot_color = if hovered {
+                    self.palette.on_accent
+                } else {
+                    color(245, 158, 11, 1.0)
+                };
+                self.fill(rect(dx, dy, dx + dot, dy + dot), dot / 2.0, dot_color);
+                row.left + 26.0
+            } else {
+                row.left + 12.0
+            };
             let inside = rect(
-                row.left + 12.0,
+                text_left,
                 row.top,
-                row.left + row.width,
+                row.left + row.width - 8.0,
                 row.top + row.height,
             );
             self.text(&text, &self.formats.name, inside, ink);
