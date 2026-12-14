@@ -1,0 +1,372 @@
+name: Release
+
+# Push a tag matching the workspace version (for example v0.1.0) to build the
+# signed installer and attach it to a draft release. Review the draft on GitHub
+# and publish it by hand: only published releases reach the website download
+# link and the in-app updater.
+on:
+  push:
+    tags: ['v*']
+  # Manual runs exercise test-signing only, with no release or updater output.
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
+  # The SBOM lists the packages a release is built from (#149): the Rust
+  # crates in Cargo.lock and the settings app's pnpm-lock.yaml. Only those
+  # are scanned, not the website's packages.
+  sbom:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Keep only the lock files the release is built from
+        run: |
+          mkdir -p sbom-input/apps/settings
+          cp Cargo.lock sbom-input/
+          cp apps/settings/package.json apps/settings/pnpm-lock.yaml sbom-input/apps/settings/
+
+      - name: Generate the SBOM
+        uses: anchore/sbom-action@v0
+        with:
+          path: sbom-input
+          format: cyclonedx-json
+          output-file: sbom.cdx.json
+          upload-artifact: false
+          upload-release-assets: false
+          dependency-snapshot: false
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sbom
+          path: sbom.cdx.json
+          if-no-files-found: error
+          retention-days: 14
+
+  installer:
+    needs: [check, sbom]
+    runs-on: windows-latest
+    # id-token, attestations and artifact-metadata sign the build provenance
+    # and SBOM attestations with Sigstore (see "Attest the installer").
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    # Keep matching native symbols outside the installer for crash analysis.
+    # Optimization/LTO stay enabled; these are not debug builds.
+    env:
+      CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+      CARGO_PROFILE_RELEASE_STRIP: none
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: apps/settings/pnpm-lock.yaml
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Select signing lane and validate release configuration
+        shell: pwsh
+        env:
+          SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          SIGNPATH_PROJECT_SLUG: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          SIGNPATH_SIGNING_POLICY_SLUG: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          SIGNPATH_PRODUCTION_CERTIFICATE_THUMBPRINT: ${{ vars.SIGNPATH_PRODUCTION_CERTIFICATE_THUMBPRINT }}
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+        run: |
+          $version = (cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).packages |
+            Where-Object name -eq 'muelle' | Select-Object -ExpandProperty version
+          $lane = ./scripts/Get-ReleaseSigningMode.ps1 -EventName $env:GITHUB_EVENT_NAME `
+            -Version $version -RefName $env:GITHUB_REF_NAME `
+            -Organization $env:SIGNPATH_ORGANIZATION_ID -Project $env:SIGNPATH_PROJECT_SLUG `
+            -Policy $env:SIGNPATH_SIGNING_POLICY_SLUG `
+            -ProductionThumbprint $env:SIGNPATH_PRODUCTION_CERTIFICATE_THUMBPRINT `
+            -TokenPresent ([bool]$env:SIGNPATH_API_TOKEN)
+          "VERSION=$($lane.Version)" >> $env:GITHUB_ENV
+          "SIGNING_MODE=$($lane.Mode)" >> $env:GITHUB_ENV
+          "SIGNING_POLICY=$($lane.Policy)" >> $env:GITHUB_ENV
+          Write-Host "Signing lane: $($lane.Mode)"
+
+      - name: Install settings dependencies
+        working-directory: apps/settings
+        run: pnpm install --frozen-lockfile
+
+      - name: Build installer
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ env.SIGNING_MODE != 'Test' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ env.SIGNING_MODE != 'Test' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+        run: |
+          ./scripts/build-installer.ps1
+          foreach ($name in @('muelle.pdb', 'muelle_settings.pdb')) {
+            if (-not (Test-Path -LiteralPath "target/release/$name")) {
+              throw "Missing release crash symbols: $name"
+            }
+          }
+
+      - name: Retain matching native crash symbols separately
+        uses: actions/upload-artifact@v7
+        with:
+          name: native-symbols-${{ env.VERSION }}-${{ github.sha }}
+          path: |
+            target/release/muelle.pdb
+            target/release/muelle_settings.pdb
+          if-no-files-found: error
+          retention-days: 90
+
+      # Windows code signing through SignPath Foundation (CODE-SIGNING.md).
+      # Tag pushes without SignPath remain unsigned, as before. Manual runs
+      # are isolated test builds; configured tags require production. Two requests,
+      # approved by hand in SignPath: first the two programs, then the
+      # installer rebuilt around them. The installer must be signed before the
+      # updater signature (.sig) is made, or the updater rejects it.
+      - name: Collect the programs to sign
+        if: env.SIGNING_MODE != 'Unsigned'
+        shell: pwsh
+        run: |
+          ./scripts/Assert-SigningMetadata.ps1 -Version $env:VERSION `
+            -Path target/release/muelle-settings.exe,apps/settings/src-tauri/binaries/muelle-x86_64-pc-windows-msvc.exe
+          New-Item -ItemType Directory -Force sign/binaries | Out-Null
+          Copy-Item target/release/muelle-settings.exe sign/binaries/
+          Copy-Item apps/settings/src-tauri/binaries/muelle-x86_64-pc-windows-msvc.exe sign/binaries/muelle.exe
+
+      - name: Upload the programs to sign
+        if: env.SIGNING_MODE != 'Unsigned'
+        id: unsigned-binaries
+        uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-binaries
+          path: sign/binaries
+
+      - name: Sign the programs
+        if: env.SIGNING_MODE != 'Unsigned'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ env.SIGNING_POLICY }}
+          artifact-configuration-slug: binaries
+          parameters: |
+            version: ${{ toJSON(env.VERSION) }}
+          github-artifact-id: ${{ steps.unsigned-binaries.outputs.artifact-id }}
+          wait-for-completion: true
+          # Leaves time to approve the request in SignPath.
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: sign/binaries-signed
+
+      - name: Verify both signed programs
+        if: env.SIGNING_MODE != 'Unsigned'
+        timeout-minutes: 5
+        shell: pwsh
+        env:
+          PRODUCTION_THUMBPRINT: ${{ vars.SIGNPATH_PRODUCTION_CERTIFICATE_THUMBPRINT }}
+        run: |
+          ./scripts/Assert-Authenticode.ps1 -Mode $env:SIGNING_MODE `
+            -ProductionThumbprint $env:PRODUCTION_THUMBPRINT -ReportDirectory sign/verification-binaries `
+            -Path sign/binaries-signed/muelle.exe,sign/binaries-signed/muelle-settings.exe
+
+      # Tauri marks the settings program while bundling; it is already marked
+      # from the first build, so bundling again keeps the signature intact
+      # (checked locally with a test certificate).
+      - name: Rebuild the installer around the signed programs
+        if: env.SIGNING_MODE != 'Unsigned'
+        timeout-minutes: 10
+        shell: pwsh
+        env:
+          PRODUCTION_THUMBPRINT: ${{ vars.SIGNPATH_PRODUCTION_CERTIFICATE_THUMBPRINT }}
+        run: |
+          Copy-Item sign/binaries-signed/muelle-settings.exe target/release/ -Force
+          Copy-Item sign/binaries-signed/muelle.exe apps/settings/src-tauri/binaries/muelle-x86_64-pc-windows-msvc.exe -Force
+          '{ "bundle": { "createUpdaterArtifacts": false } }' | Set-Content -Encoding ascii no-updater.json
+          Push-Location apps/settings
+          pnpm tauri bundle --bundles nsis --config src-tauri/tauri.bundle.conf.json --config ../../no-updater.json
+          if ($LASTEXITCODE) { throw 'tauri bundle failed' }
+          Pop-Location
+          ./scripts/Assert-Authenticode.ps1 -Mode $env:SIGNING_MODE `
+            -ProductionThumbprint $env:PRODUCTION_THUMBPRINT -ReportDirectory sign/verification-bundled `
+            -Path target/release/muelle-settings.exe,apps/settings/src-tauri/binaries/muelle-x86_64-pc-windows-msvc.exe
+          New-Item -ItemType Directory -Force sign/installer | Out-Null
+          ./scripts/Assert-SigningMetadata.ps1 -Version $env:VERSION `
+            -Path "target/release/bundle/nsis/Muelle_${env:VERSION}_x64-setup.exe"
+          Copy-Item "target/release/bundle/nsis/Muelle_${env:VERSION}_x64-setup.exe" sign/installer/Muelle-Setup.exe
+
+      - name: Upload the installer to sign
+        if: env.SIGNING_MODE != 'Unsigned'
+        id: unsigned-installer
+        uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-installer
+          path: sign/installer
+
+      - name: Sign the installer
+        if: env.SIGNING_MODE != 'Unsigned'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ env.SIGNING_POLICY }}
+          artifact-configuration-slug: installer
+          parameters: |
+            version: ${{ toJSON(env.VERSION) }}
+          github-artifact-id: ${{ steps.unsigned-installer.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: sign/installer-signed
+
+      - name: Verify and use the signed installer
+        if: env.SIGNING_MODE != 'Unsigned'
+        timeout-minutes: 5
+        shell: pwsh
+        env:
+          PRODUCTION_THUMBPRINT: ${{ vars.SIGNPATH_PRODUCTION_CERTIFICATE_THUMBPRINT }}
+        run: |
+          $setup = (Resolve-Path "target/release/bundle/nsis").Path + "/Muelle_${env:VERSION}_x64-setup.exe"
+          Copy-Item sign/installer-signed/Muelle-Setup.exe $setup -Force
+          ./scripts/Assert-Authenticode.ps1 -Mode $env:SIGNING_MODE `
+            -ProductionThumbprint $env:PRODUCTION_THUMBPRINT -ReportDirectory sign/verification-installer -Path $setup
+
+      - name: Sign the final production installer for the updater
+        if: env.SIGNING_MODE == 'Production'
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          $setup = (Resolve-Path "target/release/bundle/nsis").Path + "/Muelle_${env:VERSION}_x64-setup.exe"
+          Push-Location apps/settings
+          pnpm tauri signer sign --app-version $env:VERSION $setup
+          if ($LASTEXITCODE) { throw 'tauri signer sign failed' }
+          Pop-Location
+
+      - name: Keep signing artifacts and diagnostics
+        if: always() && env.SIGNING_MODE != '' && env.SIGNING_MODE != 'Unsigned'
+        uses: actions/upload-artifact@v7
+        with:
+          name: signpath-${{ env.SIGNING_MODE }}-${{ env.VERSION }}
+          path: |
+            sign/binaries-signed/
+            sign/installer-signed/
+            sign/verification-*/
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: Explain the test result
+        if: always() && env.SIGNING_MODE == 'Test'
+        shell: pwsh
+        run: |
+          @'
+          SignPath test lane only. No draft release, latest.json or updater signature is produced.
+          Review the verification steps and the signpath-Test artifact, including signature-report.json.
+          If a signature remains invalid, send its status/message and the signing request IDs to SignPath support.
+          '@ >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Update Defender definitions for release analysis
+        if: env.SIGNING_MODE != 'Test'
+        timeout-minutes: 5
+        shell: pwsh
+        run: Update-MpSignature -ErrorAction Stop
+
+      - name: Analyze the final release files with Microsoft Defender
+        if: env.SIGNING_MODE != 'Test'
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          ./scripts/Assert-ReleaseAntivirus.ps1 -ReportDirectory antivirus-report -Path `
+            target/release/muelle-settings.exe,apps/settings/src-tauri/binaries/muelle-x86_64-pc-windows-msvc.exe,"target/release/bundle/nsis/Muelle_${env:VERSION}_x64-setup.exe" `
+            -DownloadPath "target/release/bundle/nsis/Muelle_${env:VERSION}_x64-setup.exe" `
+            -DownloadSource "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:GITHUB_REF_NAME/Muelle_${env:VERSION}_x64-setup.exe"
+
+      - name: Keep antivirus verification evidence
+        if: always() && env.SIGNING_MODE != '' && env.SIGNING_MODE != 'Test'
+        uses: actions/upload-artifact@v7
+        with:
+          name: antivirus-${{ env.VERSION }}
+          path: antivirus-report/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Get the SBOM
+        if: env.SIGNING_MODE != 'Test'
+        uses: actions/download-artifact@v8
+        with:
+          name: sbom
+          path: sbom
+
+      # latest.json is what the in-app updater reads; Muelle-Setup.exe is a
+      # stable name for the website's "latest" download link.
+      - name: Prepare release files
+        if: env.SIGNING_MODE != 'Test'
+        shell: pwsh
+        run: |
+          $nsis = 'target/release/bundle/nsis'
+          $setup = "Muelle_${env:VERSION}_x64-setup.exe"
+          $signature = Get-Content "$nsis/$setup.sig" -Raw
+          $repo = "https://github.com/$env:GITHUB_REPOSITORY"
+          $manifest = [ordered]@{
+            version   = $env:VERSION
+            notes     = "$repo/releases/tag/$env:GITHUB_REF_NAME"
+            pub_date  = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+            platforms = [ordered]@{
+              'windows-x86_64' = [ordered]@{
+                signature = $signature.Trim()
+                url       = "$repo/releases/download/$env:GITHUB_REF_NAME/$setup"
+              }
+            }
+          }
+          New-Item -ItemType Directory -Force upload | Out-Null
+          $manifest | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8NoBOM upload/latest.json
+          Copy-Item "$nsis/$setup" upload/
+          Copy-Item "$nsis/$setup.sig" upload/
+          Copy-Item "$nsis/$setup" upload/Muelle-Setup.exe
+          Copy-Item sbom/sbom.cdx.json "upload/Muelle_${env:VERSION}_sbom.cdx.json"
+
+          # The release text is this version's section of CHANGELOG.md (English
+          # and Spanish), between its heading and the next one.
+          $lines = Get-Content CHANGELOG.md
+          $start = [array]::IndexOf($lines, "## [$env:VERSION]")
+          if ($start -lt 0) { throw "CHANGELOG.md has no section for $env:VERSION" }
+          $rest = $lines[($start + 1)..($lines.Count - 1)]
+          $end = ($rest | Select-String -Pattern '^## \[' | Select-Object -First 1).LineNumber
+          $section = if ($end) { $rest[0..($end - 2)] } else { $rest }
+          $section | Set-Content -Encoding utf8NoBOM notes.md
+
+      # Anyone can then check that an installer was built by this workflow,
+      # from the tagged commit, and which SBOM it was built with:
+      #   gh attestation verify Muelle-Setup.exe --repo crafter-station/Muelle
+      - name: Attest the installer
+        if: env.SIGNING_MODE != 'Test'
+        uses: actions/attest@v4
+        with:
+          subject-path: upload/*.exe
+
+      - name: Attest the installer's SBOM
+        if: env.SIGNING_MODE != 'Test'
+        uses: actions/attest@v4
+        with:
+          subject-path: upload/*.exe
+          sbom-path: upload/Muelle_${{ env.VERSION }}_sbom.cdx.json
+
+      - name: Create draft release
+        if: env.SIGNING_MODE != 'Test'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create $env:GITHUB_REF_NAME (Get-ChildItem upload).FullName `
+            --draft --notes-file notes.md --title "Muelle $env:GITHUB_REF_NAME"
