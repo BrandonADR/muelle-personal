@@ -125,23 +125,55 @@ fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color {
 }
 
 fn palette(look: appearance::Look) -> Palette {
-    let glassy = matches!(look.material, Material::Clear | Material::LiquidGlass)
-        && look.glass.is_translucent();
+    if !look.glass.is_translucent() {
+        return if look.light {
+            Palette {
+                card_fill: rgba(246, 246, 250, 255),
+                card_border: rgba(0, 0, 0, 26),
+                sub_card_fill: rgba(255, 255, 255, 255),
+                pill_off: rgba(0, 0, 0, 20),
+                row_active: rgba(0, 122, 255, 30),
+                ink: Ink::Dark,
+                accent_blue: rgba(0, 122, 255, 245),
+            }
+        } else {
+            Palette {
+                card_fill: rgba(54, 56, 62, 255),
+                card_border: rgba(255, 255, 255, 26),
+                sub_card_fill: rgba(64, 66, 74, 255),
+                pill_off: rgba(255, 255, 255, 32),
+                row_active: rgba(10, 132, 255, 56),
+                ink: Ink::Light,
+                accent_blue: rgba(10, 132, 255, 245),
+            }
+        };
+    }
     if look.light {
+        let (card_a, border_a, sub_a) = match look.material {
+            Material::LiquidGlass => (92, 178, 120),
+            Material::Frosted => (188, 126, 210),
+            _ => (156, 118, 180),
+        };
         Palette {
-            card_fill: rgba(255, 255, 255, if glassy { 108 } else { 144 }),
-            card_border: rgba(255, 255, 255, if glassy { 150 } else { 110 }),
-            sub_card_fill: rgba(255, 255, 255, if glassy { 132 } else { 168 }),
+            card_fill: rgba(255, 255, 255, card_a),
+            card_border: rgba(255, 255, 255, border_a),
+            sub_card_fill: rgba(255, 255, 255, sub_a),
             pill_off: rgba(0, 0, 0, 22),
             row_active: rgba(0, 122, 255, 30),
             ink: Ink::Dark,
             accent_blue: rgba(0, 122, 255, 245),
         }
     } else {
+        let (card_a, border_a, sub_a) = match look.material {
+            Material::Clear => (14, 62, 20),
+            Material::LiquidGlass => (20, 66, 26),
+            Material::Frosted => (34, 36, 44),
+            Material::Standard => (26, 30, 34),
+        };
         Palette {
-            card_fill: rgba(255, 255, 255, if glassy { 16 } else { 24 }),
-            card_border: rgba(255, 255, 255, if glassy { 44 } else { 28 }),
-            sub_card_fill: rgba(255, 255, 255, if glassy { 22 } else { 30 }),
+            card_fill: rgba(255, 255, 255, card_a),
+            card_border: rgba(255, 255, 255, border_a),
+            sub_card_fill: rgba(255, 255, 255, sub_a),
             pill_off: rgba(255, 255, 255, 32),
             row_active: rgba(10, 132, 255, 56),
             ink: Ink::Light,
@@ -494,6 +526,9 @@ impl NotificationCenter {
                 None,
             )?
         };
+        // Enable DWM host backdrop opt-in BEFORE creating DesktopWindowTarget
+        // so CreateHostBackdropBrush blurs the desktop instead of rendering black.
+        let _ = muelle_shell::system::enable_host_backdrop(hwnd.0 as isize);
         let interop: ICompositorDesktopInterop = gfx.compositor.cast()?;
         // SAFETY: `hwnd` is alive and owned by `Self`.
         let target = unsafe { interop.CreateDesktopWindowTarget(hwnd, true)? };
@@ -693,7 +728,8 @@ impl NotificationCenter {
         let layers = self.root.Children()?;
         layers.RemoveAll()?;
 
-        let panel = Theme::for_popup_look(look).panel(
+        let panel = Theme::floating_panel(
+            look,
             gfx,
             Vector2 {
                 X: width,
@@ -1660,6 +1696,16 @@ impl NotificationCenter {
         if self.scroll != prev {
             self.render(gfx)?;
         }
+        Ok(())
+    }
+
+    pub fn refresh_backdrops(&self, gfx: &Gfx) -> Result<()> {
+        gfx.refresh_window_backdrops(self.hwnd, &self.root)?;
+        Ok(())
+    }
+
+    pub fn reset_backdrops(&self, gfx: &Gfx) -> Result<()> {
+        gfx.reset_window_backdrops(self.hwnd, &self.root)?;
         Ok(())
     }
 }

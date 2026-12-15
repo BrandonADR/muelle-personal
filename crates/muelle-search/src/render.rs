@@ -240,14 +240,14 @@ fn color(r: u8, g: u8, b: u8, a: f32) -> D2D1_COLOR_F {
 /// Without glass the tint is drawn solid.
 fn tint(material: Material, dark: bool) -> ((u8, u8, u8), f32) {
     match (material, dark) {
-        (Material::Standard, false) => ((248, 248, 250), 0.6),
-        (Material::Standard, true) => ((32, 32, 36), 0.6),
-        (Material::Frosted, false) => ((246, 248, 252), 0.68),
-        (Material::Frosted, true) => ((34, 38, 46), 0.66),
-        // Barely tinted, light content: still enough under the text.
-        (Material::Clear, _) => ((22, 22, 26), 0.52),
-        (Material::LiquidGlass, false) => ((245, 249, 255), 0.5),
-        (Material::LiquidGlass, true) => ((24, 30, 40), 0.56),
+        (Material::Standard, false) => ((248, 248, 250), 0.62),
+        (Material::Standard, true) => ((32, 32, 36), 0.62),
+        (Material::Frosted, false) => ((246, 248, 252), 0.76),
+        (Material::Frosted, true) => ((34, 38, 46), 0.74),
+        // Barely tinted, light content: stays visibly transparent like the dock.
+        (Material::Clear, _) => ((24, 26, 32), 0.24),
+        (Material::LiquidGlass, false) => ((245, 249, 255), 0.36),
+        (Material::LiquidGlass, true) => ((22, 28, 40), 0.40),
     }
 }
 
@@ -269,9 +269,18 @@ impl Palette {
         let background = background(look);
         let translucent = look.glass.is_translucent();
         if look.dark {
+            let rim_alpha = if !translucent {
+                0.12
+            } else {
+                match look.material {
+                    Material::Clear => 0.44,
+                    Material::LiquidGlass => 0.48,
+                    _ => 0.22,
+                }
+            };
             Self {
                 background,
-                rim: color(255, 255, 255, if translucent { 0.2 } else { 0.12 }),
+                rim: color(255, 255, 255, rim_alpha),
                 highlight: color(r, g, b, 0.36),
                 text: color(242, 242, 245, 1.0),
                 // Bright enough over a light wallpaper seen through the glass.
@@ -287,7 +296,11 @@ impl Palette {
             Self {
                 background,
                 rim: if translucent {
-                    color(255, 255, 255, 0.65)
+                    let rim_alpha = match look.material {
+                        Material::LiquidGlass => 0.85,
+                        _ => 0.65,
+                    };
+                    color(255, 255, 255, rim_alpha)
                 } else {
                     color(0, 0, 0, 0.12)
                 },

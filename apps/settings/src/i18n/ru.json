@@ -457,6 +457,8 @@
     "searchLaunchLayoutFullscreen":  "Полноэкранный Launchpad",
     "osd":  "Индикатор громкости и яркости",
     "osdHint":  "Показывает стеклянный индикатор в стиле macOS при изменении громкости или яркости.",
+    "osdCapsLock":  "Индикатор Caps Lock (в стиле macOS)",
+    "osdCapsLockHint":  "Показывает стеклянный индикатор при переключении Caps Lock.",
     "controlCenter":  "Пункт управления",
     "controlCenterHint":  "Открывает стеклянный Пункт управления Muelle из верхней панели.",
     "notificationCenter":  "Notification Center \u0026 Calendar",

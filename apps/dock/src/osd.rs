@@ -30,7 +30,7 @@ use windows::{
 use windows_numerics::{Vector2, Vector3};
 
 use crate::{
-    appearance,
+    appearance::{self, Material},
     gfx::{Gfx, Ink},
     scene::Theme,
 };
@@ -156,21 +156,23 @@ fn add_rounded_rect(
 }
 
 fn palette(look: appearance::Look) -> (Color, Ink, Color, Color, Color) {
+    let clear = look.material == Material::Clear && look.glass.is_translucent();
+    let liquid = look.material == Material::LiquidGlass && look.glass.is_translucent();
     if look.light {
         (
-            rgba(255, 255, 255, 165),
+            rgba(255, 255, 255, if liquid { 210 } else { 175 }),
             Ink::Dark,
-            rgba(0, 0, 0, 28),
-            rgba(24, 24, 28, 224),
-            rgba(0, 0, 0, 32),
+            rgba(0, 0, 0, if liquid { 22 } else { 30 }),
+            rgba(24, 24, 28, 232),
+            rgba(0, 0, 0, 34),
         )
     } else {
         (
-            rgba(255, 255, 255, 48),
+            rgba(255, 255, 255, if clear || liquid { 74 } else { 48 }),
             Ink::Light,
-            rgba(0, 0, 0, 72),
-            rgba(255, 255, 255, 236),
-            rgba(255, 255, 255, 38),
+            rgba(0, 0, 0, if clear { 54 } else { 76 }),
+            rgba(255, 255, 255, 242),
+            rgba(255, 255, 255, if clear { 46 } else { 38 }),
         )
     }
 }
@@ -243,6 +245,9 @@ impl Osd {
                 None,
             )?
         };
+        // Enable DWM host backdrop opt-in BEFORE creating DesktopWindowTarget
+        // so CreateHostBackdropBrush blurs the desktop instead of rendering black.
+        let _ = muelle_shell::system::enable_host_backdrop(hwnd.0 as isize);
         let interop: ICompositorDesktopInterop = gfx.compositor.cast()?;
         // SAFETY: `hwnd` is a live window owned by this thread; target lives in `Self`.
         let target = unsafe { interop.CreateDesktopWindowTarget(hwnd, true)? };
@@ -281,8 +286,7 @@ impl Osd {
 
         // Use the Dock's exact GlassSurface material (Liquid Glass sheen/lens/rim,
         // Clear, Frosted, Light, Dark, or Solid fallback).
-        let panel =
-            Theme::for_popup_look(look).panel(gfx, Vector2 { X: side, Y: side }, radius, scale)?;
+        let panel = Theme::floating_panel(look, gfx, Vector2 { X: side, Y: side }, radius, scale)?;
         layers.InsertAtTop(&panel)?;
 
         if let OsdKind::CapsLock(on) = kind {
@@ -290,10 +294,40 @@ impl Osd {
             let key_side = (84.0 * scale).round();
             let key_x = ((side - key_side) / 2.0).round();
             let key_y = (30.0 * scale).round();
-            let key_fill = if look.light {
-                rgba(255, 255, 255, if on { 225 } else { 150 })
+            let clear_glass = matches!(look.material, Material::Clear | Material::LiquidGlass)
+                && look.glass.is_translucent();
+            let key_fill = if !look.glass.is_translucent() {
+                if look.light {
+                    rgba(255, 255, 255, if on { 255 } else { 235 })
+                } else {
+                    rgba(58, 60, 66, if on { 255 } else { 235 })
+                }
+            } else if look.light {
+                rgba(
+                    255,
+                    255,
+                    255,
+                    if clear_glass {
+                        if on { 170 } else { 115 }
+                    } else if on {
+                        225
+                    } else {
+                        155
+                    },
+                )
             } else {
-                rgba(255, 255, 255, if on { 48 } else { 24 })
+                rgba(
+                    255,
+                    255,
+                    255,
+                    if clear_glass {
+                        if on { 34 } else { 18 }
+                    } else if on {
+                        48
+                    } else {
+                        24
+                    },
+                )
             };
             let key_border = if on { rgba(48, 209, 88, 220) } else { border };
             add_rounded_rect(
@@ -518,6 +552,16 @@ impl Osd {
             );
         }
         self.visible = false;
+    }
+
+    pub fn refresh_backdrops(&self, gfx: &Gfx) -> Result<()> {
+        gfx.refresh_window_backdrops(self.hwnd, &self.root)?;
+        Ok(())
+    }
+
+    pub fn reset_backdrops(&self, gfx: &Gfx) -> Result<()> {
+        gfx.reset_window_backdrops(self.hwnd, &self.root)?;
+        Ok(())
     }
 }
 

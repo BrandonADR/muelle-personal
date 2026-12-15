@@ -457,6 +457,8 @@
     "searchLaunchLayoutFullscreen":  "ফুল-স্ক্রিন লঞ্চপ্যাড",
     "osd":  "ভলিউম ও উজ্জ্বলতা নির্দেশক",
     "osdHint":  "ভলিউম বা উজ্জ্বলতা পরিবর্তনের সময় macOS-এর মতো গ্লাস নির্দেশক দেখায়।",
+    "osdCapsLock":  "Caps Lock HUD (macOS style)",
+    "osdCapsLockHint":  "Shows the floating glass indicator when toggling Caps Lock.",
     "controlCenter":  "কন্ট্রোল সেন্টার প্যানেল",
     "controlCenterHint":  "মেনু বার থেকে Muelle-এর গ্লাস কন্ট্রোল সেন্টার খোলে।",
     "notificationCenter":  "Notification Center \u0026 Calendar",

@@ -457,6 +457,8 @@
     "searchLaunchLayoutFullscreen":  "Launchpad plein écran",
     "osd":  "Indicateur de volume et luminosité",
     "osdHint":  "Affiche un panneau en verre de style macOS lors du réglage du volume ou de la luminosité.",
+    "osdCapsLock":  "Indicateur Verr. Maj (style macOS)",
+    "osdCapsLockHint":  "Affiche l’indicateur flottant en verre lors du basculement de Verr. Maj.",
     "controlCenter":  "Centre de contrôle",
     "controlCenterHint":  "Ouvre le Centre de contrôle en verre de Muelle depuis la barre de menus.",
     "notificationCenter":  "Centre de notifications et calendrier",

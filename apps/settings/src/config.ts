@@ -265,6 +265,8 @@ export interface Config {
   search: SearchConfig;
   /** macOS-style floating HUD for volume and brightness changes. */
   osd?: boolean;
+  /** macOS-style floating HUD for Caps Lock toggles. */
+  osdCapsLock?: boolean;
   /** macOS-style glass Control Center panel from the menu bar button. */
   controlCenter?: boolean;
   /** macOS-style glass Notification Center and Calendar panel from the menu bar. */

@@ -457,6 +457,8 @@
     "searchLaunchLayoutFullscreen":  "全屏启动台",
     "osd":  "音量与亮度浮窗",
     "osdHint":  "调节音量或亮度时显示 macOS 风格的玻璃指示器。",
+    "osdCapsLock":  "Caps Lock 指示器（macOS 风格）",
+    "osdCapsLockHint":  "切换大写锁定时显示玻璃悬浮指示器；如果设备自带 OEM 指示器可关闭。",
     "controlCenter":  "控制中心面板",
     "controlCenterHint":  "从菜单栏打开 Muelle 玻璃风格控制中心，替代 Windows 快速设置。",
     "notificationCenter":  "通知中心与日历",

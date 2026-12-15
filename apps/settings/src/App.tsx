@@ -1344,6 +1344,13 @@ export function App() {
                     onChange={(osd) => update({ osd })}
                   />
                 </Row>
+                <Row icon={<SettingIcon name="capsLock" />} label={t.osdCapsLock} hint={t.osdCapsLockHint}>
+                  <Toggle
+                    label={t.osdCapsLock}
+                    checked={config.osdCapsLock ?? true}
+                    onChange={(osdCapsLock) => update({ osdCapsLock })}
+                  />
+                </Row>
                 <Row icon={<SettingIcon name="menu" />} label={t.controlCenter} hint={t.controlCenterHint}>
                   <Toggle
                     label={t.controlCenter}

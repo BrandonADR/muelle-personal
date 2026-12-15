@@ -45,6 +45,15 @@ impl App {
         if let Some(popup) = &self.weather.popup {
             popup.refresh_backdrops(&self.gfx)?;
         }
+        if let Some(osd) = &self.osd {
+            osd.refresh_backdrops(&self.gfx)?;
+        }
+        if let Some(cc) = &self.control_center {
+            cc.refresh_backdrops(&self.gfx)?;
+        }
+        if let Some(nc) = &self.notification_center {
+            nc.refresh_backdrops(&self.gfx)?;
+        }
         Ok(())
     }
 
@@ -75,6 +84,15 @@ impl App {
         self.refresh_clock_backdrops()?;
         if let Some(popup) = &self.weather.popup {
             popup.refresh_backdrops(&self.gfx)?;
+        }
+        if let Some(osd) = &self.osd {
+            osd.reset_backdrops(&self.gfx)?;
+        }
+        if let Some(cc) = &self.control_center {
+            cc.reset_backdrops(&self.gfx)?;
+        }
+        if let Some(nc) = &self.notification_center {
+            nc.reset_backdrops(&self.gfx)?;
         }
         Ok(())
     }

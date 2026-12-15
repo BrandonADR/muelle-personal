@@ -457,6 +457,8 @@
     "searchLaunchLayoutFullscreen":  "फुल-स्क्रीन लॉन्चपैड",
     "osd":  "वॉल्यूम और ब्राइटनेस इंडिकेटर",
     "osdHint":  "वॉल्यूम या ब्राइटनेस बदलने पर macOS जैसा ग्लास इंडिकेटर दिखाता है।",
+    "osdCapsLock":  "Caps Lock HUD (macOS style)",
+    "osdCapsLockHint":  "Shows the floating glass indicator when toggling Caps Lock.",
     "controlCenter":  "कंट्रोल सेंटर पैनल",
     "controlCenterHint":  "मेनू बार से Muelle का ग्लास कंट्रोल सेंटर खोलता है।",
     "notificationCenter":  "Notification Center \u0026 Calendar",

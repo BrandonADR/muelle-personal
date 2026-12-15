@@ -457,6 +457,8 @@
     "searchLaunchLayoutFullscreen":  "Launchpad بملء الشاشة",
     "osd":  "مؤشر الصوت والسطوع",
     "osdHint":  "يعرض مؤشرًا زجاجيًا بنمط macOS عند تغيير مستوى الصوت أو السطوع.",
+    "osdCapsLock":  "مؤشر Caps Lock (نمط macOS)",
+    "osdCapsLockHint":  "يعرض مؤشرًا زجاجيًا عائمًا عند تبديل Caps Lock.",
     "controlCenter":  "لوحة مركز التحكم",
     "controlCenterHint":  "تفتح مركز التحكم الزجاجي من Muelle عبر شريط القوائم.",
     "notificationCenter":  "Notification Center \u0026 Calendar",

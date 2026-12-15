@@ -398,54 +398,69 @@ impl App {
 
     /// Enables or tears down the macOS-style volume & brightness HUD hooks.
     pub(super) fn sync_osd(&mut self) {
-        muelle_shell::osd_keys::set_suppress_native_osd(self.config.osd);
-        if !self.config.osd {
+        let want_media_osd = self.config.osd;
+        let want_caps_osd = self.config.osd_caps_lock;
+        let want_any_osd = want_media_osd || want_caps_osd;
+        muelle_shell::osd_keys::set_suppress_native_osd(want_media_osd);
+        muelle_shell::osd_keys::set_intercept_volume_keys(want_media_osd);
+        muelle_shell::osd_keys::set_watch_caps_lock(want_caps_osd);
+
+        if want_any_osd {
+            if self.osd_keys.is_none() {
+                self.osd_keys = muelle_shell::osd_keys::OsdKeys::new(
+                    self.input.0 as isize,
+                    super::OSD_VOLUME_KEY,
+                );
+            }
+        } else {
             self.osd_keys = None;
+            self.osd = None;
+        }
+
+        if want_media_osd {
+            if self.brightness_watch.is_none() {
+                self.brightness_watch = muelle_shell::brightness::BrightnessWatch::new(
+                    self.input.0 as isize,
+                    super::OSD_BRIGHTNESS_CHANGED,
+                );
+            }
+            if self.osd_audio.is_none() {
+                let mut audio = muelle_shell::status::AudioWatch::new(
+                    self.input.0 as isize,
+                    super::OSD_AUDIO_CHANGED,
+                );
+                self.osd_last_volume = audio
+                    .as_mut()
+                    .and_then(muelle_shell::status::AudioWatch::volume);
+                self.osd_audio = audio;
+            }
+        } else {
             self.brightness_watch = None;
             self.osd_audio = None;
             self.osd_last_volume = None;
-            self.osd = None;
-            return;
-        }
-        if self.osd_keys.is_none() {
-            self.osd_keys =
-                muelle_shell::osd_keys::OsdKeys::new(self.input.0 as isize, super::OSD_VOLUME_KEY);
-        }
-        if self.brightness_watch.is_none() {
-            self.brightness_watch = muelle_shell::brightness::BrightnessWatch::new(
-                self.input.0 as isize,
-                super::OSD_BRIGHTNESS_CHANGED,
-            );
-        }
-        if self.osd_audio.is_none() {
-            let mut audio = muelle_shell::status::AudioWatch::new(
-                self.input.0 as isize,
-                super::OSD_AUDIO_CHANGED,
-            );
-            self.osd_last_volume = audio
-                .as_mut()
-                .and_then(muelle_shell::status::AudioWatch::volume);
-            self.osd_audio = audio;
         }
     }
 
     pub(super) fn on_osd_volume_key(&mut self, action: usize) -> Result<()> {
-        if !self.config.osd {
-            return Ok(());
-        }
         if action == muelle_shell::osd_keys::CAPS_LOCK_ON
             || action == muelle_shell::osd_keys::CAPS_LOCK_OFF
         {
+            if !self.config.osd_caps_lock {
+                return Ok(());
+            }
             let on = action == muelle_shell::osd_keys::CAPS_LOCK_ON;
             muelle_shell::osd_keys::arm_oem_osd_suppress(std::time::Duration::from_millis(3000));
             muelle_shell::osd_keys::hide_native_osd_scan();
             let _ = std::thread::spawn(|| {
-                for delay_ms in [30u64, 60, 90] {
+                for delay_ms in [20u64, 40, 60, 100] {
                     std::thread::sleep(std::time::Duration::from_millis(delay_ms));
                     muelle_shell::osd_keys::hide_native_osd_scan();
                 }
             });
             return self.show_osd(crate::osd::OsdKind::CapsLock(on));
+        }
+        if !self.config.osd {
+            return Ok(());
         }
         let volume = match action {
             muelle_shell::osd_keys::VOLUME_UP => muelle_shell::status::step_volume(1),

@@ -337,3 +337,46 @@ fn liquid_glass_has_a_quieter_centre_and_readable_panels_in_both_palettes() {
         assert!(!frosted.lens);
     }
 }
+
+#[test]
+fn floating_panels_distinguish_clear_liquid_standard_frosted_and_solid() {
+    let clear = Theme::floating_panel_surface(Look {
+        material: Material::Clear,
+        light: false,
+        glass: Glass::Blurred,
+    });
+    let liquid_dark = Theme::floating_panel_surface(Look {
+        material: Material::LiquidGlass,
+        light: false,
+        glass: Glass::Blurred,
+    });
+    let std_dark = Theme::floating_panel_surface(Look {
+        material: Material::Standard,
+        light: false,
+        glass: Glass::Blurred,
+    });
+    let frosted_dark = Theme::floating_panel_surface(Look {
+        material: Material::Frosted,
+        light: false,
+        glass: Glass::Blurred,
+    });
+    let std_light = Theme::floating_panel_surface(Look {
+        material: Material::Standard,
+        light: true,
+        glass: Glass::Blurred,
+    });
+    let solid = Theme::floating_panel_surface(Look {
+        material: Material::Clear,
+        light: false,
+        glass: Glass::Solid,
+    });
+    assert!(clear.0.A < liquid_dark.0.A);
+    assert!(liquid_dark.0.A < std_dark.0.A);
+    assert!(std_dark.0.A < frosted_dark.0.A);
+    assert!(clear.1 > 0 && !clear.2);
+    assert!(liquid_dark.1 > 0 && liquid_dark.2);
+    assert!(std_light.0.R > 200 && std_dark.0.R < 80);
+    assert_eq!(solid.0.A, 255);
+    assert_eq!(solid.1, 0);
+    assert!(!solid.2);
+}

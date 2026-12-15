@@ -457,6 +457,8 @@
     "searchLaunchLayoutFullscreen":  "Launchpad em tela cheia",
     "osd":  "Indicador de volume e brilho",
     "osdHint":  "Mostra um painel de vidro estilo macOS ao ajustar o volume ou o brilho.",
+    "osdCapsLock":  "Indicador de Caps Lock (estilo macOS)",
+    "osdCapsLockHint":  "Mostra o indicador flutuante de vidro ao ativar ou desativar o Caps Lock.",
     "controlCenter":  "Central de Controle",
     "controlCenterHint":  "Abre a Central de Controle de vidro do Muelle na barra superior.",
     "notificationCenter":  "Central de Notificações e Calendário",

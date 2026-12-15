@@ -292,6 +292,8 @@ pub struct Config {
     pub search: SearchConfig,
     /// macOS-style floating HUD for volume and brightness changes.
     pub osd: bool,
+    /// macOS-style floating HUD for Caps Lock toggles.
+    pub osd_caps_lock: bool,
     /// macOS-style glass Control Center panel from the menu bar button.
     pub control_center: bool,
     /// macOS-style glass Notification Center + Calendar panel from the menu bar.
@@ -1059,6 +1061,7 @@ impl Default for Config {
             pinned_folders: Vec::new(),
             search: SearchConfig::default(),
             osd: true,
+            osd_caps_lock: true,
             control_center: true,
             notification_center: true,
         }

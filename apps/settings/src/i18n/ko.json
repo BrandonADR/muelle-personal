@@ -457,6 +457,8 @@
     "searchLaunchLayoutFullscreen":  "전체 화면 런치패드",
     "osd":  "볼륨 및 밝기 표시기",
     "osdHint":  "볼륨이나 밝기를 조절할 때 macOS 스타일 유리 표시기를 보여줍니다.",
+    "osdCapsLock":  "Caps Lock 표시기 (macOS 스타일)",
+    "osdCapsLockHint":  "Caps Lock을 전환할 때 유리 스타일의 플로팅 표시기를 보여줍니다.",
     "controlCenter":  "제어 센터 패널",
     "controlCenterHint":  "메뉴 막대에서 Windows 빠른 설정 대신 Muelle 유리 제어 센터를 엽니다.",
     "notificationCenter":  "알림 센터 및 캘린더",

@@ -277,6 +277,63 @@ impl Theme {
         }
     }
 
+    /// Resolves the tint and sheen for standalone floating glass panels (OSD,
+    /// Control Center, Notification Center) so each Dock appearance preset
+    /// (Light, Dark, Frosted, Clear, Liquid Glass, Solid) is visibly faithful.
+    pub(crate) fn floating_panel_surface(look: Look) -> (Color, u8, bool) {
+        let Look {
+            material,
+            light,
+            glass,
+        } = look;
+        if !glass.is_translucent() {
+            let base = Self::new(look);
+            return (base.tint, 0, false);
+        }
+        let (tint, sheen) = match (material, light) {
+            (Material::Standard, true) => (rgba(246, 246, 248, 152), 28),
+            (Material::Standard, false) => (rgba(32, 32, 36, 136), 18),
+            (Material::Frosted, true) => (rgba(248, 250, 253, 198), 34),
+            (Material::Frosted, false) => (rgba(34, 38, 46, 194), 22),
+            (Material::Clear, _) => (rgba(24, 26, 32, 46), 56),
+            (Material::LiquidGlass, true) => (rgba(245, 249, 255, 68), 76),
+            (Material::LiquidGlass, false) => (rgba(22, 28, 38, 80), 60),
+        };
+        (tint, sheen, material == Material::LiquidGlass)
+    }
+
+    /// A standalone floating glass panel (OSD, Control Center, Notification
+    /// Center) using the Dock's full material preset (host backdrop blur, tint,
+    /// optional Liquid Glass lens coating, sheen, and specular rim).
+    pub fn floating_panel(
+        look: Look,
+        gfx: &Gfx,
+        size: Vector2,
+        radius: f32,
+        scale: f32,
+    ) -> Result<ContainerVisual> {
+        let stroke = scale.max(1.0);
+        let (tint, sheen, lens) = Self::floating_panel_surface(look);
+        let panel = Self {
+            tint,
+            sheen,
+            lens,
+            ..Self::new(look)
+        };
+        let material = GlassSurface::build(gfx, panel, radius, stroke, DockEdge::Bottom)?;
+        material.glass.SetSize(size)?;
+        material.outline.SetSize(size)?;
+        material.rim.SetSize(size)?;
+        material
+            .rim_geometry
+            .SetSize(v2(size.X - stroke, size.Y - stroke))?;
+        let root = gfx.compositor.CreateContainerVisual()?;
+        root.SetSize(size)?;
+        root.Children()?.InsertAtTop(&material.glass)?;
+        root.Children()?.InsertAtTop(&material.rim)?;
+        Ok(root)
+    }
+
     /// A fixed-size blurred panel using the owner's tint, coating and rim.
     pub fn panel(
         &self,

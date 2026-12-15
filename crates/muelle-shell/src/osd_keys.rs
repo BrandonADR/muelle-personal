@@ -32,6 +32,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, PWSTR};
 
 static NATIVE_OSD_SUPPRESS: AtomicBool = AtomicBool::new(false);
+static INTERCEPT_VOLUME_KEYS: AtomicBool = AtomicBool::new(true);
+static WATCH_CAPS_LOCK: AtomicBool = AtomicBool::new(true);
 static CAPS_HELD: AtomicBool = AtomicBool::new(false);
 static OEM_SUPPRESS_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
 
@@ -62,6 +64,16 @@ const OEM_SUPPRESS_WINDOW: Duration = Duration::from_millis(3000);
 /// macOS-style OSD is active.
 pub fn set_suppress_native_osd(enabled: bool) {
     NATIVE_OSD_SUPPRESS.store(enabled, Ordering::Release);
+}
+
+/// Enables or disables intercepting hardware volume keys (`VK_VOLUME_*`).
+pub fn set_intercept_volume_keys(enabled: bool) {
+    INTERCEPT_VOLUME_KEYS.store(enabled, Ordering::Release);
+}
+
+/// Enables or disables observing Caps Lock (`VK_CAPITAL`) for Muelle's HUD.
+pub fn set_watch_caps_lock(enabled: bool) {
+    WATCH_CAPS_LOCK.store(enabled, Ordering::Release);
 }
 
 fn process_basename_lower(hwnd: HWND) -> Option<String> {
@@ -264,23 +276,24 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
         // Observe Caps Lock without blocking it so Windows toggles state normally.
         if vk == VK_CAPITAL.0 {
             if pressed && !CAPS_HELD.swap(true, Ordering::AcqRel) {
-                // Arm OEM OSD suppression BEFORE passing the key down to OEM
-                // utilities like ThinkPad tposd.exe so EVENT_OBJECT_SHOW hides
-                // their Caps Lock popup on its very first frame.
-                arm_oem_osd_suppress(OEM_SUPPRESS_WINDOW);
-                // In WH_KEYBOARD_LL, GetKeyState reflects the state BEFORE this keydown toggles it.
-                let was_on = unsafe { (GetKeyState(i32::from(VK_CAPITAL.0)) & 1) != 0 };
-                let action = if !was_on { CAPS_LOCK_ON } else { CAPS_LOCK_OFF };
-                let (window, message) = TARGET.with_borrow(|t| *t);
-                if window != 0 {
-                    // SAFETY: Posting to the watching window, which may already be gone.
-                    unsafe {
-                        let _ = PostMessageW(
-                            Some(HWND(window as *mut _)),
-                            message,
-                            WPARAM(action),
-                            LPARAM(0),
-                        );
+                if WATCH_CAPS_LOCK.load(Ordering::Acquire) {
+                    // Arm OEM OSD suppression BEFORE passing the key down so
+                    // non-UIAccess OEM utilities are hidden on their first frame.
+                    arm_oem_osd_suppress(OEM_SUPPRESS_WINDOW);
+                    // In WH_KEYBOARD_LL, GetKeyState reflects the state BEFORE this keydown toggles it.
+                    let was_on = unsafe { (GetKeyState(i32::from(VK_CAPITAL.0)) & 1) != 0 };
+                    let action = if !was_on { CAPS_LOCK_ON } else { CAPS_LOCK_OFF };
+                    let (window, message) = TARGET.with_borrow(|t| *t);
+                    if window != 0 {
+                        // SAFETY: Posting to the watching window, which may already be gone.
+                        unsafe {
+                            let _ = PostMessageW(
+                                Some(HWND(window as *mut _)),
+                                message,
+                                WPARAM(action),
+                                LPARAM(0),
+                            );
+                        }
                     }
                 }
             } else if released {
@@ -291,7 +304,9 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
 
         // Do not skip LLKHF_INJECTED: laptop Fn-key daemons (e.g. Lenovo Hotkeys)
         // often inject VK_VOLUME_* events, and Muelle never injects them itself.
-        if let Some(action) = volume_action(vk) {
+        if INTERCEPT_VOLUME_KEYS.load(Ordering::Acquire)
+            && let Some(action) = volume_action(vk)
+        {
             if pressed {
                 arm_oem_osd_suppress(OEM_SUPPRESS_WINDOW);
                 let (window, message) = TARGET.with_borrow(|t| *t);

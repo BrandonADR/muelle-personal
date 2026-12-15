@@ -385,12 +385,48 @@ struct Palette {
 }
 
 fn palette(look: appearance::Look) -> Palette {
-    let glassy = matches!(look.material, Material::Clear | Material::LiquidGlass)
-        && look.glass.is_translucent();
+    if !look.glass.is_translucent() {
+        return if look.light {
+            Palette {
+                card_fill: rgba(246, 246, 250, 255),
+                card_border: rgba(0, 0, 0, 26),
+                pill_off: rgba(0, 0, 0, 20),
+                row_active: rgba(0, 122, 255, 28),
+                input_fill: rgba(255, 255, 255, 255),
+                trough: rgba(0, 0, 0, 26),
+                slider_fill: rgba(255, 255, 255, 255),
+                ink: Ink::Dark,
+                accent_blue: rgba(0, 122, 255, 245),
+                accent_orange: rgba(255, 149, 0, 245),
+                accent_amber: rgba(255, 179, 0, 245),
+                accent_green: rgba(52, 199, 89, 235),
+            }
+        } else {
+            Palette {
+                card_fill: rgba(54, 56, 62, 255),
+                card_border: rgba(255, 255, 255, 26),
+                pill_off: rgba(255, 255, 255, 32),
+                row_active: rgba(10, 132, 255, 56),
+                input_fill: rgba(34, 36, 42, 255),
+                trough: rgba(0, 0, 0, 96),
+                slider_fill: rgba(255, 255, 255, 240),
+                ink: Ink::Light,
+                accent_blue: rgba(10, 132, 255, 245),
+                accent_orange: rgba(255, 159, 10, 245),
+                accent_amber: rgba(255, 196, 20, 245),
+                accent_green: rgba(48, 209, 88, 235),
+            }
+        };
+    }
     if look.light {
+        let (card_a, border_a) = match look.material {
+            Material::LiquidGlass => (92, 178),
+            Material::Frosted => (188, 126),
+            _ => (156, 118),
+        };
         Palette {
-            card_fill: rgba(255, 255, 255, if glassy { 108 } else { 142 }),
-            card_border: rgba(255, 255, 255, if glassy { 150 } else { 110 }),
+            card_fill: rgba(255, 255, 255, card_a),
+            card_border: rgba(255, 255, 255, border_a),
             pill_off: rgba(0, 0, 0, 22),
             row_active: rgba(0, 122, 255, 28),
             input_fill: rgba(255, 255, 255, 220),
@@ -403,9 +439,15 @@ fn palette(look: appearance::Look) -> Palette {
             accent_green: rgba(52, 199, 89, 235),
         }
     } else {
+        let (card_a, border_a) = match look.material {
+            Material::Clear => (14, 62),
+            Material::LiquidGlass => (20, 66),
+            Material::Frosted => (34, 36),
+            Material::Standard => (26, 30),
+        };
         Palette {
-            card_fill: rgba(255, 255, 255, if glassy { 16 } else { 24 }),
-            card_border: rgba(255, 255, 255, if glassy { 44 } else { 28 }),
+            card_fill: rgba(255, 255, 255, card_a),
+            card_border: rgba(255, 255, 255, border_a),
             pill_off: rgba(255, 255, 255, 32),
             row_active: rgba(10, 132, 255, 56),
             input_fill: rgba(0, 0, 0, 96),
@@ -542,6 +584,9 @@ impl ControlCenter {
                 None,
             )?
         };
+        // Enable DWM host backdrop opt-in BEFORE creating DesktopWindowTarget
+        // so CreateHostBackdropBrush blurs the desktop instead of rendering black.
+        let _ = muelle_shell::system::enable_host_backdrop(hwnd.0 as isize);
         let interop: ICompositorDesktopInterop = gfx.compositor.cast()?;
         // SAFETY: `hwnd` is alive and owned by `Self`.
         let target = unsafe { interop.CreateDesktopWindowTarget(hwnd, true)? };
@@ -943,7 +988,8 @@ impl ControlCenter {
         let layers = self.root.Children()?;
         layers.RemoveAll()?;
 
-        let panel = Theme::for_popup_look(look).panel(
+        let panel = Theme::floating_panel(
+            look,
             gfx,
             Vector2 {
                 X: width,
@@ -2932,6 +2978,16 @@ impl ControlCenter {
                 }
             }
         }
+        Ok(())
+    }
+
+    pub fn refresh_backdrops(&self, gfx: &Gfx) -> Result<()> {
+        gfx.refresh_window_backdrops(self.hwnd, &self.root)?;
+        Ok(())
+    }
+
+    pub fn reset_backdrops(&self, gfx: &Gfx) -> Result<()> {
+        gfx.reset_window_backdrops(self.hwnd, &self.root)?;
         Ok(())
     }
 }
