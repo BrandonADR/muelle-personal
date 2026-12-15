@@ -437,10 +437,13 @@ impl App {
             || action == muelle_shell::osd_keys::CAPS_LOCK_OFF
         {
             let on = action == muelle_shell::osd_keys::CAPS_LOCK_ON;
+            muelle_shell::osd_keys::arm_oem_osd_suppress(std::time::Duration::from_millis(3000));
             muelle_shell::osd_keys::hide_native_osd_scan();
             let _ = std::thread::spawn(|| {
-                std::thread::sleep(std::time::Duration::from_millis(60));
-                muelle_shell::osd_keys::hide_native_osd_scan();
+                for delay_ms in [30u64, 60, 90] {
+                    std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                    muelle_shell::osd_keys::hide_native_osd_scan();
+                }
             });
             return self.show_osd(crate::osd::OsdKind::CapsLock(on));
         }
@@ -479,10 +482,13 @@ impl App {
         if !self.config.osd {
             return Ok(());
         }
+        muelle_shell::osd_keys::arm_oem_osd_suppress(std::time::Duration::from_millis(3000));
         muelle_shell::osd_keys::hide_native_osd_scan();
         let _ = std::thread::spawn(|| {
-            std::thread::sleep(std::time::Duration::from_millis(60));
-            muelle_shell::osd_keys::hide_native_osd_scan();
+            for delay_ms in [30u64, 60] {
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                muelle_shell::osd_keys::hide_native_osd_scan();
+            }
         });
         self.show_osd(crate::osd::OsdKind::Brightness(percent.min(100)))
     }

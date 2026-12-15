@@ -6,9 +6,10 @@
 //! `OsdKeys` unhooks cleanly and gives the keys back to Windows.
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -32,6 +33,29 @@ use windows::core::{BOOL, PWSTR};
 
 static NATIVE_OSD_SUPPRESS: AtomicBool = AtomicBool::new(false);
 static CAPS_HELD: AtomicBool = AtomicBool::new(false);
+static OEM_SUPPRESS_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
+
+fn monotonic_ms() -> u64 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
+/// Arms suppression of OEM OSD windows (e.g. ThinkPad `tposd.exe`) for
+/// `duration` so Muelle hides only the indicators it replaces (Volume,
+/// Brightness, Caps Lock) without hiding unrelated OEM keys (Mic Mute, Camera,
+/// Num Lock).
+pub fn arm_oem_osd_suppress(duration: Duration) {
+    let until = monotonic_ms().saturating_add(duration.as_millis() as u64);
+    OEM_SUPPRESS_UNTIL_MS.fetch_max(until, Ordering::AcqRel);
+}
+
+fn oem_osd_suppress_active() -> bool {
+    monotonic_ms() <= OEM_SUPPRESS_UNTIL_MS.load(Ordering::Acquire)
+}
+
+/// Duration to suppress OEM OSD popups after Muelle handles Caps Lock, Volume,
+/// or Brightness.
+const OEM_SUPPRESS_WINDOW: Duration = Duration::from_millis(3000);
 
 /// Enables or disables automatic hiding of Windows' native brightness/volume
 /// flyout (`XamlExplorerHostIslandWindow` / `NativeHWNDHost`) when Muelle's
@@ -72,21 +96,29 @@ fn process_basename_lower(hwnd: HWND) -> Option<String> {
     full.rsplit(['\\', '/']).next().map(str::to_lowercase)
 }
 
+fn is_oem_osd_exe(exe: &str) -> bool {
+    matches!(
+        exe,
+        "tposd.exe"
+            | "tposdsvc.exe"
+            | "tpnumlkd.exe"
+            | "tpfnf5.exe"
+            | "shtctky.exe"
+            | "fnhotkeywidget.exe"
+            | "utility.exe"
+            | "lenovoutilityui.exe"
+            | "lenovohotkeys.exe"
+            | "fnhotkeyutility.exe"
+            | "osd.exe"
+            | "capslockosd.exe"
+    )
+}
+
 fn is_oem_osd_process(hwnd: HWND) -> bool {
     let Some(exe) = process_basename_lower(hwnd) else {
         return false;
     };
-    matches!(
-        exe.as_str(),
-        "utility.exe"
-            | "lenovoutilityui.exe"
-            | "lenovohotkeys.exe"
-            | "fnhotkeyutility.exe"
-            | "tpfnf5.exe"
-            | "tposdsvc.exe"
-            | "osd.exe"
-            | "capslockosd.exe"
-    )
+    is_oem_osd_exe(&exe)
 }
 
 fn is_native_osd_window(hwnd: HWND) -> bool {
@@ -106,7 +138,8 @@ fn is_native_osd_window(hwnd: HWND) -> bool {
         let class = String::from_utf16_lossy(&buf[..len]);
         let is_win11 = class == "XamlExplorerHostIslandWindow";
         let is_win10 = class == "NativeHWNDHost";
-        let is_oem = !is_win11 && !is_win10 && is_oem_osd_process(hwnd);
+        let is_oem =
+            !is_win11 && !is_win10 && oem_osd_suppress_active() && is_oem_osd_process(hwnd);
         if !is_win11 && !is_win10 && !is_oem {
             return false;
         }
@@ -127,9 +160,17 @@ fn is_native_osd_window(hwnd: HWND) -> bool {
         }
         let w = rect.right - rect.left;
         let h = rect.bottom - rect.top;
-        // Hardware confirmator / OEM OSD pills are compact; scale generously for 100%–250% DPI.
-        if !(50..=600).contains(&w) || !(24..=320).contains(&h) {
-            return false;
+        if is_oem {
+            // Skip 1x1 idle sentinel windows (e.g. ThinkPad tposd.exe) while
+            // matching any real compact or scaled OEM OSD overlay.
+            if !(3..=800).contains(&w) || !(3..=600).contains(&h) {
+                return false;
+            }
+        } else {
+            // Hardware confirmator pills are compact; scale generously for 100%–250% DPI.
+            if !(50..=600).contains(&w) || !(24..=320).contains(&h) {
+                return false;
+            }
         }
 
         if is_win11 {
@@ -223,6 +264,10 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
         // Observe Caps Lock without blocking it so Windows toggles state normally.
         if vk == VK_CAPITAL.0 {
             if pressed && !CAPS_HELD.swap(true, Ordering::AcqRel) {
+                // Arm OEM OSD suppression BEFORE passing the key down to OEM
+                // utilities like ThinkPad tposd.exe so EVENT_OBJECT_SHOW hides
+                // their Caps Lock popup on its very first frame.
+                arm_oem_osd_suppress(OEM_SUPPRESS_WINDOW);
                 // In WH_KEYBOARD_LL, GetKeyState reflects the state BEFORE this keydown toggles it.
                 let was_on = unsafe { (GetKeyState(i32::from(VK_CAPITAL.0)) & 1) != 0 };
                 let action = if !was_on { CAPS_LOCK_ON } else { CAPS_LOCK_OFF };
@@ -248,6 +293,7 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
         // often inject VK_VOLUME_* events, and Muelle never injects them itself.
         if let Some(action) = volume_action(vk) {
             if pressed {
+                arm_oem_osd_suppress(OEM_SUPPRESS_WINDOW);
                 let (window, message) = TARGET.with_borrow(|t| *t);
                 if window != 0 {
                     // SAFETY: Posting to the watching window, which may already be gone.
@@ -340,5 +386,23 @@ mod tests {
         assert_eq!(volume_action(VK_VOLUME_DOWN.0), Some(VOLUME_DOWN));
         assert_eq!(volume_action(VK_VOLUME_MUTE.0), Some(VOLUME_MUTE));
         assert_eq!(volume_action(0x41), None); // 'A'
+    }
+
+    #[test]
+    fn recognizes_thinkpad_and_lenovo_oem_osd_processes() {
+        for exe in [
+            "tposd.exe",
+            "tposdsvc.exe",
+            "tpnumlkd.exe",
+            "shtctky.exe",
+            "fnhotkeywidget.exe",
+            "lenovoutilityui.exe",
+            "capslockosd.exe",
+        ] {
+            assert!(is_oem_osd_exe(exe), "expected {exe} to be recognized");
+        }
+        for exe in ["explorer.exe", "muelle.exe", "chrome.exe"] {
+            assert!(!is_oem_osd_exe(exe), "unexpected match for {exe}");
+        }
     }
 }

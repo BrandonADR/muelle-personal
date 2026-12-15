@@ -13,11 +13,19 @@ use windows::{
         Foundation::{COLORREF, CloseHandle, HANDLE, HWND, LPARAM, POINT, RECT, WPARAM},
         Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
         System::{
-            Com::CoTaskMemFree,
+            Com::{
+                CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+                CoTaskMemFree, CoUninitialize,
+            },
             Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SEM_NOOPENFILEERRORBOX, SetErrorMode},
             Threading::{OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION},
         },
         UI::{
+            Accessibility::{
+                CUIAutomation8, IUIAutomation2, IUIAutomationElement, IUIAutomationInvokePattern,
+                IUIAutomationTreeWalker, TreeScope_Descendants, UIA_AutomationIdPropertyId,
+                UIA_InvokePatternId, UIA_TextControlTypeId,
+            },
             HiDpi::GetDpiForWindow,
             Input::KeyboardAndMouse::{
                 INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
@@ -29,17 +37,17 @@ use windows::{
                 SHOpenFolderAndSelectItems, SHParseDisplayName, ShellExecuteExW,
             },
             WindowsAndMessaging::{
-                ASFW_ANY, AllowSetForegroundWindow, FindWindowW, GA_ROOT, GUI_INMENUMODE,
-                GUI_POPUPMENUMODE, GUITHREADINFO, GWL_EXSTYLE, GWL_STYLE, GetAncestor,
-                GetForegroundWindow, GetGUIThreadInfo, GetShellWindow, GetWindowLongPtrW,
-                GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow,
-                IsWindowVisible, LWA_ALPHA, PostMessageW, SC_TASKLIST, SMTO_ABORTIFHUNG, SW_HIDE,
-                SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
-                SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SendMessageTimeoutW,
-                SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos,
-                ShowWindowAsync, SwitchToThisWindow, WM_CLOSE, WM_NULL, WM_SYSCOMMAND, WS_CAPTION,
-                WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-                WS_POPUP,
+                ASFW_ANY, AllowSetForegroundWindow, EnumChildWindows, FindWindowW, GA_ROOT,
+                GUI_INMENUMODE, GUI_POPUPMENUMODE, GUITHREADINFO, GWL_EXSTYLE, GWL_STYLE,
+                GetAncestor, GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetShellWindow,
+                GetWindowLongPtrW, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId,
+                IsIconic, IsWindow, IsWindowVisible, LWA_ALPHA, PostMessageW, SC_TASKLIST,
+                SMTO_ABORTIFHUNG, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL,
+                SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
+                SWP_NOZORDER, SendMessageTimeoutW, SetForegroundWindow, SetLayeredWindowAttributes,
+                SetWindowLongPtrW, SetWindowPos, ShowWindowAsync, SwitchToThisWindow, WM_CLOSE,
+                WM_NULL, WM_SYSCOMMAND, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_LAYERED,
+                WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
             },
         },
     },
@@ -479,20 +487,190 @@ fn hidden_icons_timings(animations: bool) -> (Duration, Duration) {
         (Duration::ZERO, Duration::ZERO)
     }
 }
-/// The notification area's hidden icons, the taskbar's "^" button: Win+B
-/// moves the focus to that button and Space opens it. Not Enter: the button
-/// opens on Enter's key-down, the flyout then puts the focus on its first
-/// icon, and Enter's key-up started that app (issue #52). Space opens it on
-/// its key-up, once the key is over. The taskbar itself
-/// stays invisible while Muelle runs; only its flyout shows.
+/// Whether `text` contains a Segoe Fluent / MDL2 chevron glyph used by
+/// Windows 11's "Show hidden icons" (`^`) system tray button.
+fn is_chevron_glyph(text: &str) -> bool {
+    text.chars().any(|c| {
+        matches!(
+            c,
+            '\u{E971}' // Segoe Fluent ChevronUp
+                | '\u{E972}' // Segoe Fluent ChevronDown
+                | '\u{E70E}' // Segoe MDL2 ChevronUp
+                | '\u{E70D}' // Segoe MDL2 ChevronDown
+                | '\u{E96D}' // ChevronUpSmall
+                | '\u{E96E}' // ChevronDownSmall
+        )
+    })
+}
+
+fn raw_descendant_has_chevron(
+    walker: &IUIAutomationTreeWalker,
+    element: &IUIAutomationElement,
+    depth: u8,
+    visited: &mut u8,
+) -> bool {
+    if depth >= 8 || *visited >= 32 {
+        return false;
+    }
+    // SAFETY: Standard read-only UIA RawView tree traversal on this MTA thread.
+    let mut child = unsafe { walker.GetFirstChildElement(element).ok() };
+    while let Some(node) = child {
+        *visited += 1;
+        if *visited >= 32 {
+            return false;
+        }
+        // SAFETY: Read-only UIA property queries on a live element.
+        if let Ok(ct) = unsafe { node.CurrentControlType() }
+            && ct == UIA_TextControlTypeId
+            && let Ok(name) = unsafe { node.CurrentName() }
+            && is_chevron_glyph(&name.to_string())
+        {
+            return true;
+        }
+        if raw_descendant_has_chevron(walker, &node, depth + 1, visited) {
+            return true;
+        }
+        // SAFETY: Standard read-only sibling traversal.
+        child = unsafe { walker.GetNextSiblingElement(&node).ok() };
+    }
+    false
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChevronInvoke {
+    Invoked,
+    NotPresent,
+    Unavailable,
+}
+
+/// Invokes Windows 11's hidden-icons chevron (`^`) directly via UI Automation
+/// (`IUIAutomationInvokePattern::Invoke`), without sending `Win+B` or `Space`.
+///
+/// Sending `Win+B` + `Space` right after sign-in often presses `Space` while
+/// `Shell_TrayWnd` still has focus on the Start button, opening the native
+/// Windows Start Menu instead of the hidden-icons overflow flyout.
+fn invoke_hidden_icons_chevron() -> ChevronInvoke {
+    struct ComMta(bool);
+    impl Drop for ComMta {
+        fn drop(&mut self) {
+            if self.0 {
+                // SAFETY: Matches a successful `CoInitializeEx` on this worker thread.
+                unsafe {
+                    CoUninitialize();
+                }
+            }
+        }
+    }
+
+    // SAFETY: Initializes a short-lived worker thread as MTA; `ComMta` balances teardown.
+    let _com = ComMta(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() });
+
+    unsafe extern "system" fn collect_bridge(window: HWND, data: LPARAM) -> windows::core::BOOL {
+        // SAFETY: `data` points to the local `Vec<isize>` on the stack of `EnumChildWindows`.
+        let result = unsafe { &mut *(data.0 as *mut Vec<isize>) };
+        let mut class = [0u16; 128];
+        let len = unsafe { GetClassNameW(window, &mut class) } as usize;
+        if matches!(
+            String::from_utf16_lossy(&class[..len]).as_str(),
+            "Windows.UI.Composition.DesktopWindowContentBridge"
+                | "Windows.UI.Input.InputSite.WindowClass"
+        ) {
+            result.push(window.0 as isize);
+        }
+        windows::core::BOOL::from(result.len() < 8)
+    }
+
+    // SAFETY: Bounded read-only UIA traversal and a single `Invoke()` on the
+    // taskbar's real hidden-icons button. Never injects into Explorer.
+    unsafe {
+        let Ok(taskbar) = FindWindowW(w!("Shell_TrayWnd"), None) else {
+            return ChevronInvoke::Unavailable;
+        };
+        let Ok(automation): windows::core::Result<IUIAutomation2> =
+            CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)
+        else {
+            return ChevronInvoke::Unavailable;
+        };
+        let _ = automation.SetConnectionTimeout(800);
+        let _ = automation.SetTransactionTimeout(800);
+        let _ = automation.SetAutoSetFocus(false);
+        let Ok(walker) = automation.RawViewWalker() else {
+            return ChevronInvoke::Unavailable;
+        };
+        let Ok(condition) = automation
+            .CreatePropertyCondition(UIA_AutomationIdPropertyId, &"SystemTrayIcon".into())
+        else {
+            return ChevronInvoke::Unavailable;
+        };
+
+        let mut roots = Vec::<isize>::new();
+        let _ = EnumChildWindows(
+            Some(taskbar),
+            Some(collect_bridge),
+            LPARAM((&raw mut roots) as isize),
+        );
+        roots.push(taskbar.0 as isize);
+
+        let mut saw_tray_icons = false;
+        for handle in roots {
+            let Ok(root) = automation.ElementFromHandle(HWND(handle as _)) else {
+                continue;
+            };
+            let Ok(nodes) = root.FindAll(TreeScope_Descendants, &condition) else {
+                continue;
+            };
+            let Ok(count) = nodes.Length() else {
+                continue;
+            };
+            if count <= 0 {
+                continue;
+            }
+            saw_tray_icons = true;
+            for index in 0..count.min(32) {
+                let Ok(element) = nodes.GetElement(index) else {
+                    continue;
+                };
+                if !element.CurrentIsEnabled().is_ok_and(|e| e.as_bool()) {
+                    continue;
+                }
+                let mut visited = 0u8;
+                if !raw_descendant_has_chevron(&walker, &element, 0, &mut visited) {
+                    continue;
+                }
+                let Ok(invoke) =
+                    element.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+                else {
+                    continue;
+                };
+                allow_foreground();
+                if invoke.Invoke().is_ok() {
+                    return ChevronInvoke::Invoked;
+                }
+            }
+            // The XAML tray bridge already exposed all `SystemTrayIcon` buttons.
+            break;
+        }
+        if saw_tray_icons {
+            ChevronInvoke::NotPresent
+        } else {
+            ChevronInvoke::Unavailable
+        }
+    }
+}
+
+/// The notification area's hidden icons, the taskbar's "^" button.
+///
+/// On Windows 11, invokes the real `SystemTrayIcon` chevron button directly via
+/// UI Automation (`IUIAutomationInvokePattern::Invoke`), avoiding `Win+B` +
+/// `Space` so freshly signed-in sessions can never accidentally press `Space`
+/// on the taskbar's Start button and pop up the native Start Menu. On Windows
+/// 10's legacy taskbar, falls back to `Win+B` + `Space`.
 ///
 /// Windows opens the flyout at the bottom of the screen, above where the
 /// taskbar would be, so it is then moved under the arrow that opened it:
 /// `anchor` is the arrow's centre and the bottom of the menu bar.
 ///
-/// A second click closes it, as with the taskbar's own button. Win+B with the
-/// flyout open would instead move the focus, and the pointer, to its first
-/// icon.
+/// A second click closes it, as with the taskbar's own button.
 pub fn toggle_hidden_icons(anchor: (i32, i32)) {
     let was_open = OVERFLOW_OPEN_AT_PRESS.swap(false, Ordering::Relaxed);
     if let Some(flyout) = open_overflow() {
@@ -503,50 +681,69 @@ pub fn toggle_hidden_icons(anchor: (i32, i32)) {
         // The press itself already dismissed it.
         return;
     }
-    // Win+B gives the hidden taskbar the focus on purpose: the dock must
-    // leave it there until Enter has opened the flyout.
-    // Publish the new anchor before Win+B can generate show/location events.
+    // Publish the new anchor before Explorer can generate show/location events.
     HELD_FLYOUT.store(0, Ordering::Relaxed);
     HELD_ANCHOR.store(pack(anchor), Ordering::Relaxed);
     CLOSING_FLYOUT.store(false, Ordering::Relaxed);
     FLYOUT_FOCUSED.store(false, Ordering::Relaxed);
     OPENING_HIDDEN_ICONS.store(true, Ordering::Release);
-    tap(&[VK_LWIN, VK_B]);
+    allow_foreground();
+    let win11 = crate::system::is_windows_11();
+    if !win11 {
+        tap(&[VK_LWIN, VK_B]);
+    }
     let pressed = Instant::now();
     // The rest waits on its own short-lived thread so the dock never sleeps.
     std::thread::spawn(move || {
-        // Space goes only to the taskbar: in any other window it would press
-        // whatever has the focus there.
-        let taskbar = loop {
-            // SAFETY: Read-only lookup of the foreground window.
-            let front = unsafe { GetForegroundWindow() };
-            if crate::taskbar::is_taskbar(front) {
-                break front;
+        if win11 {
+            let mut result = ChevronInvoke::Unavailable;
+            for attempt in 0..3 {
+                if attempt > 0 {
+                    std::thread::sleep(Duration::from_millis(80));
+                }
+                result = invoke_hidden_icons_chevron();
+                if result != ChevronInvoke::Unavailable {
+                    break;
+                }
             }
-            if pressed.elapsed() >= HIDDEN_ICONS_FOCUS_WAIT {
+            if result != ChevronInvoke::Invoked {
                 OPENING_HIDDEN_ICONS.store(false, Ordering::Relaxed);
                 return;
             }
-            std::thread::sleep(Duration::from_millis(5));
-        };
-        // Let the taskbar thread finish processing Win+B's focus transition
-        // without waiting a fixed quarter-second when Explorer already answered.
-        // SAFETY: Bounded ping on a live window handle; no pointers cross processes.
-        unsafe {
-            let _ = SendMessageTimeoutW(
-                taskbar,
-                WM_NULL,
-                WPARAM(0),
-                LPARAM(0),
-                SMTO_ABORTIFHUNG,
-                100,
-                None,
-            );
+        } else {
+            // Space goes only to the taskbar: in any other window it would press
+            // whatever has the focus there.
+            let taskbar = loop {
+                // SAFETY: Read-only lookup of the foreground window.
+                let front = unsafe { GetForegroundWindow() };
+                if crate::taskbar::is_taskbar(front) {
+                    break front;
+                }
+                if pressed.elapsed() >= HIDDEN_ICONS_FOCUS_WAIT {
+                    OPENING_HIDDEN_ICONS.store(false, Ordering::Relaxed);
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            };
+            // Let the taskbar thread finish processing Win+B's focus transition
+            // without waiting a fixed quarter-second when Explorer already answered.
+            // SAFETY: Bounded ping on a live window handle; no pointers cross processes.
+            unsafe {
+                let _ = SendMessageTimeoutW(
+                    taskbar,
+                    WM_NULL,
+                    WPARAM(0),
+                    LPARAM(0),
+                    SMTO_ABORTIFHUNG,
+                    100,
+                    None,
+                );
+            }
+            std::thread::sleep(HIDDEN_ICONS_SETTLE.saturating_sub(pressed.elapsed()));
+            // The show event identifies the actual instance. A retained, hidden
+            // panel from another display must not take ownership of the veil.
+            tap(&[VK_SPACE]);
         }
-        std::thread::sleep(HIDDEN_ICONS_SETTLE.saturating_sub(pressed.elapsed()));
-        // The show event identifies the actual instance. A retained, hidden
-        // panel from another display must not take ownership of the veil.
-        tap(&[VK_SPACE]);
         let (veil_duration, fade_duration) =
             hidden_icons_timings(crate::system::animations_enabled());
         let until = Instant::now() + HIDDEN_ICONS_HOLD;
@@ -1675,5 +1872,15 @@ mod tests {
             is_shell_desktop: false,
             covers_monitor: true,
         }));
+    }
+
+    #[test]
+    fn recognizes_windows_11_tray_chevron_glyphs() {
+        for glyph in ["\u{E971}", "\u{E972}", "\u{E70E}", "\u{E70D}"] {
+            assert!(is_chevron_glyph(glyph));
+        }
+        for other in ["", "\u{EC3F}", "\u{EBC5}", "\u{F285}", "07:47 p. m."] {
+            assert!(!is_chevron_glyph(other));
+        }
     }
 }
