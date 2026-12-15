@@ -1365,6 +1365,13 @@ export function App() {
                     onChange={(notificationCenter) => update({ notificationCenter })}
                   />
                 </Row>
+                <Row icon={<SettingIcon name="menu" />} label={t.hiddenIconsPanel} hint={t.hiddenIconsPanelHint}>
+                  <Toggle
+                    label={t.hiddenIconsPanel}
+                    checked={config.hiddenIconsPanel ?? true}
+                    onChange={(hiddenIconsPanel) => update({ hiddenIconsPanel })}
+                  />
+                </Row>
                 <Row icon={<SettingIcon name="language" />} label={t.language}>
                   <Select<Language>
                     label={t.language}

@@ -54,6 +54,9 @@ impl App {
         if let Some(nc) = &self.notification_center {
             nc.refresh_backdrops(&self.gfx)?;
         }
+        if let Some(tp) = &self.tray_panel {
+            tp.refresh_backdrops(&self.gfx)?;
+        }
         Ok(())
     }
 
@@ -93,6 +96,9 @@ impl App {
         }
         if let Some(nc) = &self.notification_center {
             nc.reset_backdrops(&self.gfx)?;
+        }
+        if let Some(tp) = &self.tray_panel {
+            tp.reset_backdrops(&self.gfx)?;
         }
         Ok(())
     }

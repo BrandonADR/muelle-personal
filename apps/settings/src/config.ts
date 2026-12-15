@@ -271,6 +271,8 @@ export interface Config {
   controlCenter?: boolean;
   /** macOS-style glass Notification Center and Calendar panel from the menu bar. */
   notificationCenter?: boolean;
+  /** macOS-style glass panel for hidden background tray apps from the menu bar chevron. */
+  hiddenIconsPanel?: boolean;
   menuBarCircle?: boolean;
   menuBarCircleMenu?: boolean;
   menuBarIcon?: MenuBarIcon;

@@ -378,6 +378,7 @@ pub fn run() -> Result<()> {
             osd_last_volume: None,
             control_center: None,
             notification_center: None,
+            tray_panel: None,
             mascot: None,
             companion: super::companion::State::default(),
             weather: super::weather::State::default(),

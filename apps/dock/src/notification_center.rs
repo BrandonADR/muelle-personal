@@ -482,6 +482,50 @@ fn register_class() {
     });
 }
 
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct PersistedState {
+    #[serde(default)]
+    cleared_before_unix: i64,
+    #[serde(default)]
+    dismissed: Vec<i64>,
+}
+
+fn state_path() -> std::path::PathBuf {
+    muelle_config::default_path().with_file_name("notifications-state.json")
+}
+
+fn load_persisted_state() -> (i64, HashSet<i64>) {
+    let Ok(text) = std::fs::read_to_string(state_path()) else {
+        return (0, HashSet::new());
+    };
+    let Ok(state) = serde_json::from_str::<PersistedState>(&text) else {
+        return (0, HashSet::new());
+    };
+    (
+        state.cleared_before_unix,
+        state.dismissed.into_iter().collect(),
+    )
+}
+
+fn save_persisted_state(cleared_before_unix: i64, dismissed: &HashSet<i64>) {
+    let mut ids: Vec<i64> = dismissed.iter().copied().collect();
+    ids.sort_unstable();
+    if ids.len() > 200 {
+        ids.drain(..ids.len() - 200);
+    }
+    let state = PersistedState {
+        cleared_before_unix,
+        dismissed: ids,
+    };
+    if let Ok(json) = serde_json::to_string(&state) {
+        let path = state_path();
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(path, json);
+    }
+}
+
 /// Interactive macOS-style Notification Center + Calendar panel owned by `App`.
 pub struct NotificationCenter {
     hwnd: HWND,
@@ -536,6 +580,7 @@ impl NotificationCenter {
         target.SetRoot(&root)?;
         let (tx, rx) = mpsc::channel();
         let today = Local::now().date_naive();
+        let (cleared_before_unix, dismissed) = load_persisted_state();
         Ok(Self {
             hwnd,
             _target: target,
@@ -545,8 +590,8 @@ impl NotificationCenter {
             monitor: RECT::default(),
             scale: 1.0,
             notifs: Vec::new(),
-            dismissed: HashSet::new(),
-            cleared_before_unix: 0,
+            dismissed,
+            cleared_before_unix,
             scroll: 0,
             view_year: today.year(),
             view_month: today.month(),
@@ -1548,19 +1593,25 @@ impl NotificationCenter {
         };
         match action {
             Action::ClearAllNotifs => {
+                let now = Local::now().timestamp();
                 let newest = self
                     .notifs
                     .iter()
                     .map(|n| n.arrival_unix_secs)
                     .max()
-                    .unwrap_or_else(|| Local::now().timestamp());
-                self.cleared_before_unix = self.cleared_before_unix.max(newest);
+                    .unwrap_or(now);
+                for n in &self.notifs {
+                    self.dismissed.insert(n.id);
+                }
+                self.cleared_before_unix = self.cleared_before_unix.max(newest).max(now);
+                save_persisted_state(self.cleared_before_unix, &self.dismissed);
                 self.scroll = 0;
                 self.resize_if_visible();
                 self.render(gfx)?;
             }
             Action::DismissNotif(id) => {
                 self.dismissed.insert(id);
+                save_persisted_state(self.cleared_before_unix, &self.dismissed);
                 let visible_count = self.visible_notifs().len();
                 let max_scroll = visible_count.saturating_sub(MAX_VISIBLE_NOTIFS);
                 self.scroll = self.scroll.min(max_scroll);
@@ -1729,7 +1780,10 @@ mod tests {
         let grid = calendar_grid(2026, 12);
         assert_eq!(grid[0].weekday(), chrono::Weekday::Mon);
         assert_eq!(grid.len(), 42);
-        assert!(grid.contains(&NaiveDate::from_ymd_opt(2026, 12, 14).unwrap()));
+        let Some(day) = NaiveDate::from_ymd_opt(2026, 12, 14) else {
+            panic!("valid date");
+        };
+        assert!(grid.contains(&day));
     }
 
     #[test]

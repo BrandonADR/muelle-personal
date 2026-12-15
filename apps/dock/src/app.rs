@@ -120,7 +120,8 @@ pub use events::{
     multi_window_view_middle_click, multi_window_view_press, multi_window_view_release,
     multi_window_view_scroll, multi_window_view_tick, notification_center_dismiss,
     notification_center_press, notification_center_refresh_async, notification_center_scroll,
-    osd_begin_fade, osd_finish_hide,
+    osd_begin_fade, osd_finish_hide, tray_panel_click, tray_panel_deactivate, tray_panel_hover,
+    tray_panel_leave, tray_panel_menu_tick, tray_panel_ready,
 };
 pub(crate) use input::primary_button_down;
 pub use lifecycle::{request_quit, run};
@@ -965,6 +966,7 @@ pub(crate) struct App {
     /// macOS-style glass Control Center panel.
     control_center: Option<crate::control_center::ControlCenter>,
     notification_center: Option<crate::notification_center::NotificationCenter>,
+    tray_panel: Option<crate::tray_panel::TrayPanel>,
     /// The crab, while it is out (see `perform`).
     mascot: Option<mascot::Mascot>,
     companion: companion::State,

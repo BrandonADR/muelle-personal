@@ -107,7 +107,7 @@ pub(super) unsafe extern "system" fn on_win_event(
             launcher::follow_panel(hwnd);
             launcher::hide_hidden_icons_tooltip(hwnd);
             taskbar::hide_ghost_popup(hwnd);
-            muelle_shell::osd_keys::hide_native_osd_window(hwnd);
+            muelle_shell::osd_keys::hide_native_osd_window(hwnd, false);
             if app_busy() {
                 // Delivered during one of the app's own calls: keep the move
                 // for the timer's flush rather than drop it.
@@ -136,7 +136,7 @@ pub(super) unsafe extern "system" fn on_win_event(
             launcher::follow_hidden_icons(hwnd);
             launcher::follow_panel(hwnd);
             launcher::hide_hidden_icons_tooltip(hwnd);
-            muelle_shell::osd_keys::hide_native_osd_window(hwnd);
+            muelle_shell::osd_keys::hide_native_osd_window(hwnd, true);
         }
     } else if event == EVENT_SYSTEM_MOVESIZEEND {
         if app_busy() {
@@ -241,6 +241,17 @@ fn press_menu_bar(app: &mut App, window: isize, x: f32, y: f32) -> Result<Option
             let _ = bar.dismiss_island(&gfx);
         }
         app.toggle_notification_center(monitor, scale)?;
+        return Ok(None);
+    }
+    if app.config.hidden_icons_panel
+        && let Some((anchor, monitor, scale)) =
+            on(app, window, |bar| bar.hidden_icons_panel_hit(x, y))
+    {
+        if let Some(bar) = &mut app.menubar {
+            let gfx = app.gfx.clone();
+            let _ = bar.dismiss_island(&gfx);
+        }
+        app.toggle_tray_panel(anchor, monitor, scale)?;
         return Ok(None);
     }
     let gfx = app.gfx.clone();
@@ -1334,6 +1345,35 @@ pub fn notification_center_refresh_async() {
         "actualizar notificaciones",
         App::notification_center_refresh_async,
     );
+}
+
+pub fn tray_panel_deactivate() {
+    with_app("cerrar panel de iconos ocultos", App::tray_panel_deactivate);
+}
+
+pub fn tray_panel_hover(x: f32, y: f32) {
+    with_app("hover panel de iconos ocultos", |app| {
+        app.tray_panel_hover(x, y)
+    });
+}
+
+pub fn tray_panel_leave() {
+    with_app("salir panel de iconos ocultos", App::tray_panel_leave);
+}
+
+pub fn tray_panel_click(x: f32, y: f32, click: muelle_shell::overflow_tray::TrayClick) {
+    with_app("clic panel de iconos ocultos", |app| {
+        app.tray_panel_click(x, y, click);
+        Ok(())
+    });
+}
+
+pub fn tray_panel_ready() {
+    with_app("actualizar panel de iconos ocultos", App::tray_panel_ready);
+}
+
+pub fn tray_panel_menu_tick() {
+    with_app("vigilar menú de iconos ocultos", App::tray_panel_menu_tick);
 }
 
 #[cfg(test)]

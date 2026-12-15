@@ -27,6 +27,7 @@ pub mod names;
 pub mod night_light;
 pub mod notifications;
 pub mod osd_keys;
+pub mod overflow_tray;
 pub mod pins;
 pub mod power;
 pub mod power_mode;

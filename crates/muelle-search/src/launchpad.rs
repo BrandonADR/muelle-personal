@@ -827,8 +827,8 @@ mod tests {
         );
         // 1366x768 scales proportionally so it stays balanced above the dock.
         let (w, h) = panel_dimensions(1366.0, 738.0, 1342.0, 624.0);
-        assert!(w <= 560.0 && w >= 480.0, "1366x768 width={w}");
-        assert!(h <= 520.0 && h >= 440.0, "1366x768 height={h}");
+        assert!((480.0..=560.0).contains(&w), "1366x768 width={w}");
+        assert!((440.0..=520.0).contains(&h), "1366x768 height={h}");
     }
 
     #[test]

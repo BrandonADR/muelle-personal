@@ -23,47 +23,66 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, VK_CAPITAL, VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetMessageW, GetWindowLongPtrW,
-    GetWindowRect, GetWindowThreadProcessId, HC_ACTION, IsWindowVisible, KBDLLHOOKSTRUCT, MSG,
-    PM_NOREMOVE, PeekMessageW, PostMessageW, PostThreadMessageW, SW_HIDE, SetWindowsHookExW,
-    ShowWindow, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN,
-    WM_SYSKEYUP, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    CallNextHookEx, EnumWindows, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetMessageW,
+    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HC_ACTION, IsWindowVisible,
+    KBDLLHOOKSTRUCT, MSG, PM_NOREMOVE, PeekMessageW, PostMessageW, PostThreadMessageW, SW_HIDE,
+    SetWindowsHookExW, ShowWindow, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP,
+    WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 use windows::core::{BOOL, PWSTR};
 
 static NATIVE_OSD_SUPPRESS: AtomicBool = AtomicBool::new(false);
+static OEM_OSD_SUPPRESS: AtomicBool = AtomicBool::new(false);
 static INTERCEPT_VOLUME_KEYS: AtomicBool = AtomicBool::new(true);
 static WATCH_CAPS_LOCK: AtomicBool = AtomicBool::new(true);
 static CAPS_HELD: AtomicBool = AtomicBool::new(false);
 static OEM_SUPPRESS_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
+static TRANSIENT_SUPPRESS_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
 
 fn monotonic_ms() -> u64 {
     static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     START.get_or_init(Instant::now).elapsed().as_millis() as u64
 }
 
-/// Arms suppression of OEM OSD windows (e.g. ThinkPad `tposd.exe`) for
-/// `duration` so Muelle hides only the indicators it replaces (Volume,
-/// Brightness, Caps Lock) without hiding unrelated OEM keys (Mic Mute, Camera,
-/// Num Lock).
+/// Arms suppression of OEM/peripheral OSD windows (e.g. Logitech Options+,
+/// ThinkPad `tposd.exe`, Dell/HP/Asus/Acer overlays) for `duration` so Muelle
+/// hides only the indicators it replaces (Volume, Brightness, Caps Lock)
+/// without hiding unrelated OEM keys (Mic Mute, Camera, Num Lock).
 pub fn arm_oem_osd_suppress(duration: Duration) {
-    let until = monotonic_ms().saturating_add(duration.as_millis() as u64);
+    let now = monotonic_ms();
+    let until = now.saturating_add(duration.as_millis() as u64);
     OEM_SUPPRESS_UNTIL_MS.fetch_max(until, Ordering::AcqRel);
+    let transient_until = now.saturating_add(TRANSIENT_OVERLAY_WINDOW.as_millis() as u64);
+    TRANSIENT_SUPPRESS_UNTIL_MS.fetch_max(transient_until, Ordering::AcqRel);
 }
 
 fn oem_osd_suppress_active() -> bool {
     monotonic_ms() <= OEM_SUPPRESS_UNTIL_MS.load(Ordering::Acquire)
 }
 
-/// Duration to suppress OEM OSD popups after Muelle handles Caps Lock, Volume,
-/// or Brightness.
+fn transient_overlay_suppress_active() -> bool {
+    monotonic_ms() <= TRANSIENT_SUPPRESS_UNTIL_MS.load(Ordering::Acquire)
+}
+
+/// Duration to suppress known OEM/peripheral OSD popups after Muelle handles
+/// Caps Lock, Volume, or Brightness.
 const OEM_SUPPRESS_WINDOW: Duration = Duration::from_millis(3000);
+/// Tighter window right after a handled key press for suppressing unknown
+/// third-party newly-shown click-through HUD overlays.
+const TRANSIENT_OVERLAY_WINDOW: Duration = Duration::from_millis(700);
 
 /// Enables or disables automatic hiding of Windows' native brightness/volume
 /// flyout (`XamlExplorerHostIslandWindow` / `NativeHWNDHost`) when Muelle's
 /// macOS-style OSD is active.
 pub fn set_suppress_native_osd(enabled: bool) {
     NATIVE_OSD_SUPPRESS.store(enabled, Ordering::Release);
+}
+
+/// Enables or disables automatic hiding of OEM/peripheral OSD popups (Caps Lock,
+/// Volume, Brightness) when either Muelle's media HUD or Caps Lock HUD is active.
+pub fn set_suppress_oem_osd(enabled: bool) {
+    OEM_OSD_SUPPRESS.store(enabled, Ordering::Release);
 }
 
 /// Enables or disables intercepting hardware volume keys (`VK_VOLUME_*`).
@@ -76,7 +95,7 @@ pub fn set_watch_caps_lock(enabled: bool) {
     WATCH_CAPS_LOCK.store(enabled, Ordering::Release);
 }
 
-fn process_basename_lower(hwnd: HWND) -> Option<String> {
+fn process_pid_and_basename_lower(hwnd: HWND) -> Option<(u32, String)> {
     let mut pid = 0u32;
     // SAFETY: Standard read-only PID query on a window handle.
     unsafe {
@@ -105,12 +124,14 @@ fn process_basename_lower(hwnd: HWND) -> Option<String> {
         return None;
     }
     let full = String::from_utf16_lossy(&buf[..len as usize]);
-    full.rsplit(['\\', '/']).next().map(str::to_lowercase)
+    let base = full.rsplit(['\\', '/']).next()?.to_lowercase();
+    Some((pid, base))
 }
 
 fn is_oem_osd_exe(exe: &str) -> bool {
     matches!(
         exe,
+        // Lenovo / ThinkPad
         "tposd.exe"
             | "tposdsvc.exe"
             | "tpnumlkd.exe"
@@ -121,20 +142,69 @@ fn is_oem_osd_exe(exe: &str) -> bool {
             | "lenovoutilityui.exe"
             | "lenovohotkeys.exe"
             | "fnhotkeyutility.exe"
+            // Logitech Options / Options+ / G Hub / SetPoint
+            | "logioptionsplus_agent.exe"
+            | "logioptionsplus_appbroker.exe"
+            | "logioverlay.exe"
+            | "logioptions.exe"
+            | "setpoint.exe"
+            | "lghub_agent.exe"
+            | "lghub_system_tray.exe"
+            // Dell / Alienware
+            | "quickset.exe"
+            | "dellperipheralmanager.exe"
+            | "ddvdatacollector.exe"
+            | "awscns.exe"
+            | "dpm.exe"
+            // HP
+            | "hposd.exe"
+            | "hpsyseventutility.exe"
+            | "hphotkeymonitor.exe"
+            | "hpmsgsvc.exe"
+            | "hpqkygrp.exe"
+            // Asus
+            | "asusosd.exe"
+            | "atkexcomsvc.exe"
+            | "atkosd2.exe"
+            | "armourycrate.usersessionhelper.exe"
+            | "asusoptimization.exe"
+            // Acer
+            | "qa_mgr.exe"
+            | "quickaccess.exe"
+            | "epowersvr.exe"
+            // MSI / Generic Caps Lock OSD utilities
+            | "msicenter.exe"
+            | "scm.exe"
             | "osd.exe"
             | "capslockosd.exe"
+            | "keyindicator.exe"
+            | "traystatus.exe"
+            | "capslockindicator.exe"
     )
 }
 
-fn is_oem_osd_process(hwnd: HWND) -> bool {
-    let Some(exe) = process_basename_lower(hwnd) else {
-        return false;
-    };
-    is_oem_osd_exe(&exe)
+fn is_protected_shell_exe(exe: &str) -> bool {
+    matches!(
+        exe,
+        "muelle.exe"
+            | "muelle-settings.exe"
+            | "explorer.exe"
+            | "startmenuexperiencehost.exe"
+            | "searchapp.exe"
+            | "searchhost.exe"
+            | "shellexperiencehost.exe"
+            | "textinputhost.exe"
+            | "dwm.exe"
+    )
 }
 
-fn is_native_osd_window(hwnd: HWND) -> bool {
+fn is_osd_window_to_hide(hwnd: HWND, newly_shown: bool) -> bool {
     if hwnd.0.is_null() {
+        return false;
+    }
+    let suppress_native = NATIVE_OSD_SUPPRESS.load(Ordering::Acquire);
+    let suppress_oem = OEM_OSD_SUPPRESS.load(Ordering::Acquire);
+    if !suppress_native && !suppress_oem {
         return false;
     }
     // SAFETY: Standard read-only Win32 queries on a top-level HWND.
@@ -148,21 +218,71 @@ fn is_native_osd_window(hwnd: HWND) -> bool {
             return false;
         }
         let class = String::from_utf16_lossy(&buf[..len]);
-        let is_win11 = class == "XamlExplorerHostIslandWindow";
-        let is_win10 = class == "NativeHWNDHost";
-        let is_oem =
-            !is_win11 && !is_win10 && oem_osd_suppress_active() && is_oem_osd_process(hwnd);
-        if !is_win11 && !is_win10 && !is_oem {
+        let is_win11 = suppress_native && class == "XamlExplorerHostIslandWindow";
+        let is_win10 = suppress_native && class == "NativeHWNDHost";
+
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+
+        if is_win11 || is_win10 {
+            // Start Menu, Quick Settings, Search and Notification Center are
+            // activatable; hardware volume/brightness pills are non-activating.
+            if (ex & WS_EX_NOACTIVATE.0) == 0 {
+                return false;
+            }
+            if (ex & (WS_EX_TOPMOST.0 | WS_EX_TOOLWINDOW.0)) == 0 {
+                return false;
+            }
+            let mut rect = RECT::default();
+            if GetWindowRect(hwnd, &mut rect).is_err() {
+                return false;
+            }
+            let w = rect.right - rect.left;
+            let h = rect.bottom - rect.top;
+            // Hardware confirmator pills are compact; scale generously for 100%–250% DPI.
+            if !(50..=600).contains(&w) || !(24..=320).contains(&h) {
+                return false;
+            }
+            if is_win11 {
+                let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                let mut info = MONITORINFO {
+                    cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                if !GetMonitorInfoW(hmon, &mut info).as_bool() {
+                    return false;
+                }
+                let mon = info.rcMonitor;
+                let mon_cx = (mon.left + mon.right) / 2;
+                let win_cx = (rect.left + rect.right) / 2;
+                let mon_mid_y = (mon.top + mon.bottom) / 2;
+                // Win11 brightness/volume pill sits centered near the bottom edge.
+                return (win_cx - mon_cx).abs() <= 180 && rect.top >= mon_mid_y;
+            }
+            return true;
+        }
+
+        if !suppress_oem || !oem_osd_suppress_active() {
             return false;
         }
 
-        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-        // Start Menu, Quick Settings, Search and Notification Center are
-        // activatable; hardware volume/brightness/Caps Lock pills are non-activating.
-        if (ex & WS_EX_NOACTIVATE.0) == 0 {
+        // OEM / peripheral OSD overlays (e.g. Logitech Options+ Qt overlay,
+        // ThinkPad tposd) frequently omit WS_EX_NOACTIVATE and use
+        // WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_LAYERED.
+        if (ex & WS_EX_TOPMOST.0) == 0
+            || (ex & WS_EX_APPWINDOW.0) != 0
+            || (style & WS_CAPTION.0) != 0
+        {
             return false;
         }
-        if (ex & (WS_EX_TOPMOST.0 | WS_EX_TOOLWINDOW.0)) == 0 {
+        if (ex & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0 | WS_EX_TRANSPARENT.0)) == 0 {
+            return false;
+        }
+
+        let Some((pid, exe)) = process_pid_and_basename_lower(hwnd) else {
+            return false;
+        };
+        if pid == std::process::id() || is_protected_shell_exe(&exe) {
             return false;
         }
 
@@ -172,47 +292,29 @@ fn is_native_osd_window(hwnd: HWND) -> bool {
         }
         let w = rect.right - rect.left;
         let h = rect.bottom - rect.top;
-        if is_oem {
+
+        if is_oem_osd_exe(&exe) {
             // Skip 1x1 idle sentinel windows (e.g. ThinkPad tposd.exe) while
             // matching any real compact or scaled OEM OSD overlay.
-            if !(3..=800).contains(&w) || !(3..=600).contains(&h) {
-                return false;
-            }
-        } else {
-            // Hardware confirmator pills are compact; scale generously for 100%–250% DPI.
-            if !(50..=600).contains(&w) || !(24..=320).contains(&h) {
-                return false;
-            }
+            return (3..=800).contains(&w) && (3..=600).contains(&h);
         }
 
-        if is_win11 {
-            let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-            let mut info = MONITORINFO {
-                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-                ..Default::default()
-            };
-            if !GetMonitorInfoW(hmon, &mut info).as_bool() {
-                return false;
-            }
-            let mon = info.rcMonitor;
-            let mon_cx = (mon.left + mon.right) / 2;
-            let win_cx = (rect.left + rect.right) / 2;
-            let mon_mid_y = (mon.top + mon.bottom) / 2;
-            // Win11 brightness/volume pill sits centered near the bottom edge.
-            (win_cx - mon_cx).abs() <= 180 && rect.top >= mon_mid_y
-        } else {
-            true
-        }
+        // Fallback for unlisted laptop/keyboard utilities: only when a compact,
+        // click-through topmost toolwindow is newly shown right after the key.
+        newly_shown
+            && transient_overlay_suppress_active()
+            && (ex & WS_EX_TOOLWINDOW.0) != 0
+            && (ex & WS_EX_TRANSPARENT.0) != 0
+            && (30..=600).contains(&w)
+            && (24..=420).contains(&h)
     }
 }
 
 /// Hides `hwnd` immediately if Muelle's OSD is enabled and `hwnd` matches
-/// Windows' native volume/brightness flyout pill.
-pub fn hide_native_osd_window(hwnd: HWND) {
-    if !NATIVE_OSD_SUPPRESS.load(Ordering::Acquire) {
-        return;
-    }
-    if is_native_osd_window(hwnd) {
+/// Windows' native volume/brightness flyout pill or an OEM/peripheral OSD.
+/// Pass `newly_shown = true` for `EVENT_OBJECT_SHOW` / `EVENT_OBJECT_CREATE`.
+pub fn hide_native_osd_window(hwnd: HWND, newly_shown: bool) {
+    if is_osd_window_to_hide(hwnd, newly_shown) {
         // SAFETY: Standard Win32 ShowWindow(SW_HIDE) on the matched OSD flyout.
         unsafe {
             let _ = ShowWindow(hwnd, SW_HIDE);
@@ -221,13 +323,13 @@ pub fn hide_native_osd_window(hwnd: HWND) {
 }
 
 /// Scans top-level windows once and hides Windows' native brightness/volume
-/// flyout if currently visible.
+/// flyout or armed OEM OSD overlays if currently visible.
 pub fn hide_native_osd_scan() {
-    if !NATIVE_OSD_SUPPRESS.load(Ordering::Acquire) {
+    if !NATIVE_OSD_SUPPRESS.load(Ordering::Acquire) && !OEM_OSD_SUPPRESS.load(Ordering::Acquire) {
         return;
     }
     unsafe extern "system" fn cb(hwnd: HWND, _: LPARAM) -> BOOL {
-        if is_native_osd_window(hwnd) {
+        if is_osd_window_to_hide(hwnd, false) {
             // SAFETY: Standard Win32 ShowWindow(SW_HIDE) on the matched OSD flyout.
             unsafe {
                 let _ = ShowWindow(hwnd, SW_HIDE);
@@ -404,7 +506,7 @@ mod tests {
     }
 
     #[test]
-    fn recognizes_thinkpad_and_lenovo_oem_osd_processes() {
+    fn recognizes_thinkpad_logitech_and_oem_osd_processes() {
         for exe in [
             "tposd.exe",
             "tposdsvc.exe",
@@ -412,6 +514,10 @@ mod tests {
             "shtctky.exe",
             "fnhotkeywidget.exe",
             "lenovoutilityui.exe",
+            "logioptionsplus_agent.exe",
+            "quickset.exe",
+            "hposd.exe",
+            "asusosd.exe",
             "capslockosd.exe",
         ] {
             assert!(is_oem_osd_exe(exe), "expected {exe} to be recognized");

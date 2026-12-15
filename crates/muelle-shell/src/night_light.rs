@@ -140,12 +140,16 @@ mod tests {
         off[10] = 0x05;
         assert!(!blob_is_enabled(&off));
 
-        let on = toggle_blob(&off).expect("off -> on");
+        let Some(on) = toggle_blob(&off) else {
+            panic!("off -> on");
+        };
         assert_eq!(on.len(), 43);
         assert!(blob_is_enabled(&on));
         assert_eq!(on[10], 0x06);
 
-        let off_again = toggle_blob(&on).expect("on -> off");
+        let Some(off_again) = toggle_blob(&on) else {
+            panic!("on -> off");
+        };
         assert_eq!(off_again.len(), 41);
         assert!(!blob_is_enabled(&off_again));
         assert_eq!(off_again[10], 0x07);

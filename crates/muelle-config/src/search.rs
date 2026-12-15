@@ -158,13 +158,14 @@ pub enum SearchTheme {
 pub enum SearchStyle {
     /// The launcher alone; the shortcut is left free.
     Launchpad,
+    /// The search window alone.
+    Spotlight,
     /// The shortcut opens the search window, the Windows key the launcher.
-    Both,
-    /// The search window alone. Also what an unknown value from a newer
-    /// version reads as (serde needs this fallback last).
+    /// Also what an unknown value from a newer version reads as (serde needs
+    /// this fallback last).
     #[default]
     #[serde(other)]
-    Spotlight,
+    Both,
 }
 
 /// How the launcher opens: a full-screen Launchpad or a floating Start Menu
@@ -172,13 +173,14 @@ pub enum SearchStyle {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LaunchLayout {
+    /// Full-screen Launchpad.
+    FullScreen,
     /// Floating glass panel above the dock, styled like a Start menu.
-    Panel,
-    /// Full-screen Launchpad. Also what an unknown value from a newer version
-    /// reads as (serde needs this fallback last).
+    /// Also what an unknown value from a newer version reads as (serde needs
+    /// this fallback last).
     #[default]
     #[serde(other)]
-    FullScreen,
+    Panel,
 }
 
 /// Only web addresses with a place for the search words, so that a search row
@@ -342,8 +344,8 @@ impl Default for SearchConfig {
             monitor: SearchMonitor::Mouse,
             keep_query: true,
             close_on_blur: true,
-            style: SearchStyle::Spotlight,
-            launch_layout: LaunchLayout::FullScreen,
+            style: SearchStyle::Both,
+            launch_layout: LaunchLayout::Panel,
             launch_blur: true,
             launch_dim: 30,
             theme: SearchTheme::Dock,
@@ -471,13 +473,13 @@ mod tests {
         let old: SearchConfig =
             serde_json::from_str(r#"{"style":"both","windowsKey":false}"#).unwrap_or_default();
         assert_eq!(old.style, SearchStyle::Both);
-        assert_eq!(old.launch_layout, LaunchLayout::FullScreen);
-        let panel: SearchConfig =
-            serde_json::from_str(r#"{"launchLayout":"panel"}"#).unwrap_or_default();
-        assert_eq!(panel.launch_layout, LaunchLayout::Panel);
+        assert_eq!(old.launch_layout, LaunchLayout::Panel);
+        let fullscreen: SearchConfig =
+            serde_json::from_str(r#"{"launchLayout":"fullscreen"}"#).unwrap_or_default();
+        assert_eq!(fullscreen.launch_layout, LaunchLayout::FullScreen);
         let unknown: SearchConfig =
             serde_json::from_str(r#"{"launchLayout":"future"}"#).unwrap_or_default();
-        assert_eq!(unknown.launch_layout, LaunchLayout::FullScreen);
+        assert_eq!(unknown.launch_layout, LaunchLayout::Panel);
     }
 
     #[test]

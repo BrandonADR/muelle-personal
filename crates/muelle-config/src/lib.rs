@@ -298,6 +298,8 @@ pub struct Config {
     pub control_center: bool,
     /// macOS-style glass Notification Center + Calendar panel from the menu bar.
     pub notification_center: bool,
+    /// macOS-style glass panel for hidden background tray icons (`^` / `<` chevron).
+    pub hidden_icons_panel: bool,
     // Retired switches, whose saved values are ignored: the attention
     // indicator follows Windows' own "Show badges on taskbar apps"; icons
     // always bounce for attention; window previews always have a close
@@ -1064,6 +1066,7 @@ impl Default for Config {
             osd_caps_lock: true,
             control_center: true,
             notification_center: true,
+            hidden_icons_panel: true,
         }
     }
 }

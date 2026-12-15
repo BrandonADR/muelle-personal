@@ -104,4 +104,30 @@ impl MenuBar {
         let screen = muelle_shell::system::monitor_at(probe).map_or(self.bounds, |m| m.screen);
         Some((screen, scale))
     }
+
+    /// Returns `(anchor_below_button, monitor_screen, scale)` when `(x, y)` hits
+    /// the hidden-icons chevron (`<` / `^`) on this menu bar.
+    pub fn hidden_icons_panel_hit(
+        &self,
+        x: f32,
+        y: f32,
+    ) -> Option<(POINT, windows::Win32::Foundation::RECT, f32)> {
+        let scale = self.look.as_ref().map_or(1.0, |look| look.scale);
+        if y < 0.0 || y >= HEIGHT * scale {
+            return None;
+        }
+        let (left, right, _) = self.zones.iter().find(|(left, right, action)| {
+            x >= *left && x < *right && matches!(action, Action::HiddenIcons)
+        })?;
+        let anchor = POINT {
+            x: self.bounds.left + ((left + right) * 0.5).round() as i32,
+            y: self.bounds.bottom + (6.0 * scale).round() as i32,
+        };
+        let probe = POINT {
+            x: self.bounds.left + 8,
+            y: self.bounds.top + 8,
+        };
+        let screen = muelle_shell::system::monitor_at(probe).map_or(self.bounds, |m| m.screen);
+        Some((anchor, screen, scale))
+    }
 }

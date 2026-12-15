@@ -132,6 +132,7 @@ impl Fixture {
             osd_last_volume: None,
             control_center: None,
             notification_center: None,
+            tray_panel: None,
             edge_watch: None,
             dock_display: None,
             display_ids: Vec::new(),

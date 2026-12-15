@@ -48,8 +48,13 @@ mod cmdlet {
 #[must_use]
 pub fn pinned() -> Option<Vec<String>> {
     static CALLS: AtomicU32 = AtomicU32::new(0);
+    let ext = if crate::system::is_windows_11() {
+        "json"
+    } else {
+        "xml"
+    };
     let file = std::env::temp_dir().join(format!(
-        "muelle-start-{}-{}.json",
+        "muelle-start-{}-{}.{ext}",
         std::process::id(),
         CALLS.fetch_add(1, Ordering::Relaxed)
     ));
@@ -67,10 +72,14 @@ pub fn pinned() -> Option<Vec<String>> {
     parse(&text?, shortcut)
 }
 
-/// The pins in Start's JSON layout; `shortcut` names the app behind a pinned
-/// shortcut.
+/// The pins in Start's JSON (Windows 11) or XML (Windows 10) layout;
+/// `shortcut` names the app behind a pinned shortcut.
 fn parse(text: &str, shortcut: impl Fn(&str) -> Option<String>) -> Option<Vec<String>> {
-    let layout: serde_json::Value = serde_json::from_str(text).ok()?;
+    let trimmed = text.trim_start_matches('\u{feff}').trim_start();
+    if trimmed.starts_with('<') {
+        return parse_xml(trimmed, shortcut);
+    }
+    let layout: serde_json::Value = serde_json::from_str(trimmed).ok()?;
     let pins = layout.get("pinnedList")?.as_array()?;
     Some(
         pins.iter()
@@ -83,6 +92,53 @@ fn parse(text: &str, shortcut: impl Fn(&str) -> Option<String>) -> Option<Vec<St
             })
             .collect(),
     )
+}
+
+/// Parses Windows 10's `Export-StartLayout` XML tiles in document order.
+fn parse_xml(text: &str, shortcut: impl Fn(&str) -> Option<String>) -> Option<Vec<String>> {
+    let mut pins = Vec::new();
+    let mut rest = text;
+    while let Some(open) = rest.find('<') {
+        rest = &rest[open + 1..];
+        let Some(close) = rest.find('>') else {
+            break;
+        };
+        let tag = &rest[..close];
+        rest = &rest[close + 1..];
+        if tag.starts_with('/') || tag.starts_with('?') || tag.starts_with('!') {
+            continue;
+        }
+        let pin = xml_attr(tag, "AppUserModelID")
+            .or_else(|| xml_attr(tag, "DesktopApplicationID"))
+            .or_else(|| {
+                xml_attr(tag, "DesktopApplicationLinkPath")
+                    .and_then(|link| shortcut(&expand(&link)))
+            });
+        if let Some(pin) = pin
+            && !pin.is_empty()
+            && !pins.iter().any(|existing| existing == &pin)
+        {
+            pins.push(pin);
+        }
+    }
+    (!pins.is_empty()).then_some(pins)
+}
+
+fn xml_attr(tag: &str, name: &str) -> Option<String> {
+    let needle = format!("{name}=\"");
+    let start = tag.find(&needle)? + needle.len();
+    let rest = &tag[start..];
+    let end = rest.find('"')?;
+    Some(unescape_xml(&rest[..end]))
+}
+
+fn unescape_xml(value: &str) -> String {
+    value
+        .replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
 }
 
 /// The app id Windows gives the shortcut at `path`, or else its name.
@@ -160,8 +216,26 @@ mod tests {
                 ][..]
             )
         );
-        // Windows 10 writes its tiles as XML.
+        // Windows 10 writes its tiles as XML; empty layouts return None.
         assert_eq!(parse("<LayoutModificationTemplate/>", |_| None), None);
+        let win10_xml = r#"<LayoutModificationTemplate>
+            <start:Tile AppUserModelID="Microsoft.WindowsStore_8wekyb3d8bbwe!App" />
+            <start:DesktopApplicationTile DesktopApplicationLinkPath="%MUELLE_TEST_START%\Word.lnk" />
+            <start:DesktopApplicationTile DesktopApplicationID="MSEdge" />
+        </LayoutModificationTemplate>"#;
+        let win10_pins = parse(win10_xml, |path| {
+            (path == r"C:\Start\Word.lnk").then(|| "Microsoft.Office.WINWORD.EXE.15".to_owned())
+        });
+        assert_eq!(
+            win10_pins.as_deref(),
+            Some(
+                &[
+                    "Microsoft.WindowsStore_8wekyb3d8bbwe!App".to_owned(),
+                    "Microsoft.Office.WINWORD.EXE.15".to_owned(),
+                    "MSEdge".to_owned(),
+                ][..]
+            )
+        );
     }
 
     #[test]

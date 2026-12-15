@@ -402,6 +402,7 @@ impl App {
         let want_caps_osd = self.config.osd_caps_lock;
         let want_any_osd = want_media_osd || want_caps_osd;
         muelle_shell::osd_keys::set_suppress_native_osd(want_media_osd);
+        muelle_shell::osd_keys::set_suppress_oem_osd(want_any_osd);
         muelle_shell::osd_keys::set_intercept_volume_keys(want_media_osd);
         muelle_shell::osd_keys::set_watch_caps_lock(want_caps_osd);
 
@@ -452,7 +453,7 @@ impl App {
             muelle_shell::osd_keys::arm_oem_osd_suppress(std::time::Duration::from_millis(3000));
             muelle_shell::osd_keys::hide_native_osd_scan();
             let _ = std::thread::spawn(|| {
-                for delay_ms in [20u64, 40, 60, 100] {
+                for delay_ms in [15u64, 30, 50, 80, 120, 180] {
                     std::thread::sleep(std::time::Duration::from_millis(delay_ms));
                     muelle_shell::osd_keys::hide_native_osd_scan();
                 }
@@ -555,6 +556,9 @@ impl App {
         if let Some(nc) = self.notification_center.as_mut() {
             nc.hide();
         }
+        if let Some(tp) = self.tray_panel.as_mut() {
+            tp.hide();
+        }
         if self.control_center.is_none() {
             self.control_center = Some(crate::control_center::ControlCenter::new(&self.gfx)?);
         }
@@ -625,6 +629,9 @@ impl App {
         if let Some(cc) = self.control_center.as_mut() {
             cc.hide();
         }
+        if let Some(tp) = self.tray_panel.as_mut() {
+            tp.hide();
+        }
         if self.notification_center.is_none() {
             self.notification_center = Some(crate::notification_center::NotificationCenter::new(
                 &self.gfx,
@@ -660,6 +667,73 @@ impl App {
     pub(super) fn notification_center_refresh_async(&mut self) -> Result<()> {
         if let Some(nc) = self.notification_center.as_mut() {
             nc.apply_async_notifications(&self.gfx)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn toggle_tray_panel(
+        &mut self,
+        anchor: POINT,
+        monitor: windows::Win32::Foundation::RECT,
+        scale: f32,
+    ) -> Result<()> {
+        if let Some(cc) = self.control_center.as_mut() {
+            cc.hide();
+        }
+        if let Some(nc) = self.notification_center.as_mut() {
+            nc.hide();
+        }
+        if self.tray_panel.is_none() {
+            self.tray_panel = Some(crate::tray_panel::TrayPanel::new(&self.gfx)?);
+        }
+        if let Some(tp) = self.tray_panel.as_mut() {
+            tp.toggle(&self.gfx, anchor, monitor, scale)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn tray_panel_deactivate(&mut self) -> Result<()> {
+        if let Some(tp) = self.tray_panel.as_mut() {
+            tp.on_deactivate();
+        }
+        Ok(())
+    }
+
+    pub(super) fn tray_panel_hover(&mut self, x: f32, y: f32) -> Result<()> {
+        if let Some(tp) = self.tray_panel.as_mut() {
+            tp.on_hover(&self.gfx, x, y)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn tray_panel_leave(&mut self) -> Result<()> {
+        if let Some(tp) = self.tray_panel.as_mut() {
+            tp.on_leave(&self.gfx)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn tray_panel_click(
+        &mut self,
+        x: f32,
+        y: f32,
+        click: muelle_shell::overflow_tray::TrayClick,
+    ) {
+        if let Some(tp) = self.tray_panel.as_mut() {
+            tp.on_click(x, y, click);
+        }
+    }
+
+    pub(super) fn tray_panel_ready(&mut self) -> Result<()> {
+        if let Some(tp) = self.tray_panel.as_mut() {
+            tp.on_ready(&self.gfx)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn tray_panel_menu_tick(&mut self) -> Result<()> {
+        if let Some(tp) = self.tray_panel.as_mut() {
+            tp.on_menu_tick();
         }
         Ok(())
     }
