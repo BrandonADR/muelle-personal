@@ -12,9 +12,10 @@
 
 use std::collections::HashSet;
 use std::ffi::c_void;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, CloseHandle, HANDLE, HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
     CoUninitialize,
@@ -28,24 +29,26 @@ use windows::Win32::System::Registry::{
     RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW,
 };
 use windows::Win32::System::Threading::{
-    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_OPERATION,
-    PROCESS_VM_READ, QueryFullProcessImageNameW,
+    GetCurrentProcessId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_VM_OPERATION, PROCESS_VM_READ, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation8, IUIAutomation2, IUIAutomationElement3, IUIAutomationInvokePattern,
-    TreeScope_Descendants, UIA_AutomationIdPropertyId, UIA_InvokePatternId,
-    UIA_IsEnabledPropertyId, UIA_NamePropertyId,
+    CUIAutomation8, IUIAutomation2, IUIAutomationElement, IUIAutomationElement3,
+    IUIAutomationInvokePattern, TreeScope_Descendants, UIA_AutomationIdPropertyId,
+    UIA_ButtonControlTypeId, UIA_ControlTypePropertyId, UIA_InvokePatternId,
 };
 use windows::Win32::UI::Shell::{KF_FLAG_DEFAULT, SHGetKnownFolderPath};
 use windows::Win32::UI::WindowsAndMessaging::{
-    ASFW_ANY, AllowSetForegroundWindow, FindWindowExW, FindWindowW, GUI_INMENUMODE,
-    GUI_POPUPMENUMODE, GUITHREADINFO, GWL_EXSTYLE, GWL_STYLE, GetCursorPos, GetForegroundWindow,
-    GetGUIThreadInfo, GetWindowLongPtrW, GetWindowThreadProcessId, HICON, IsWindow,
-    IsWindowVisible, PostMessageW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetForegroundWindow,
-    WM_CONTEXTMENU, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP,
-    WM_USER, WS_CAPTION, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    ASFW_ANY, AllowSetForegroundWindow, EnumChildWindows, FindWindowExW, FindWindowW,
+    GUI_INMENUMODE, GUI_POPUPMENUMODE, GUITHREADINFO, GWL_EXSTYLE, GWL_STYLE, GetClassNameW,
+    GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetWindowLongPtrW,
+    GetWindowThreadProcessId, HICON, IsWindow, IsWindowVisible, LWA_ALPHA, PostMessageW,
+    SMTO_ABORTIFHUNG, SW_HIDE, SendMessageTimeoutW, SetForegroundWindow,
+    SetLayeredWindowAttributes, SetWindowLongPtrW, ShowWindow, WM_CONTEXTMENU, WM_LBUTTONDBLCLK,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_USER, WS_CAPTION, WS_EX_LAYERED,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
-use windows::core::{GUID, Interface, PCWSTR, PWSTR, w};
+use windows::core::{BOOL, GUID, Interface, PCWSTR, PWSTR, w};
 
 use crate::icons::IconImage;
 
@@ -74,6 +77,7 @@ pub enum TrayTarget {
     },
     Win11 {
         name: String,
+        exe_path: Option<String>,
     },
 }
 
@@ -447,6 +451,7 @@ fn expand_known_folder(text: String) -> Option<PathBuf> {
 struct Win11RegRecord {
     tooltip: String,
     exe_path: Option<String>,
+    exe_stem: Option<String>,
     promoted: bool,
 }
 
@@ -500,15 +505,283 @@ fn read_win11_registry() -> Vec<Win11RegRecord> {
         let exe_path = reg_string(key.0, w!("ExecutablePath"))
             .and_then(expand_known_folder)
             .map(|p| p.to_string_lossy().into_owned());
+        let exe_stem = exe_path
+            .as_deref()
+            .and_then(|p| Path::new(p).file_stem())
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_ascii_lowercase());
         // Check if IconSnapshot exists only to prefer records that actually have icons.
         let _has_snap = reg_bytes(key.0, w!("IconSnapshot"), RRF_RT_REG_BINARY, 16).is_some();
         out.push(Win11RegRecord {
             tooltip,
             exe_path,
+            exe_stem,
             promoted,
         });
     }
     out
+}
+
+/// Collects Windows 11 XAML Island child bridge HWNDs before the host window itself.
+/// On Windows 11 22H2/23H2/24H2, UIA queries on `TopLevelWindowForOverflowXamlIsland`
+/// often miss descendants unless queried directly on its `DesktopWindowContentBridge` child.
+fn collect_xaml_roots(host: HWND) -> Vec<HWND> {
+    unsafe extern "system" fn collect_bridge(window: HWND, data: LPARAM) -> BOOL {
+        // SAFETY: `data` points to the stack-local `Vec<isize>`.
+        let result = unsafe { &mut *(data.0 as *mut Vec<isize>) };
+        let mut class = [0u16; 128];
+        let len = unsafe { GetClassNameW(window, &mut class) } as usize;
+        if matches!(
+            String::from_utf16_lossy(&class[..len]).as_str(),
+            "Windows.UI.Composition.DesktopWindowContentBridge"
+                | "Windows.UI.Input.InputSite.WindowClass"
+        ) {
+            result.push(window.0 as isize);
+        }
+        BOOL::from(result.len() < 8)
+    }
+
+    let mut raw = Vec::<isize>::new();
+    // SAFETY: Enumerates child windows of Explorer's XAML host.
+    unsafe {
+        let _ = EnumChildWindows(
+            Some(host),
+            Some(collect_bridge),
+            LPARAM((&raw mut raw) as isize),
+        );
+    }
+    raw.push(host.0 as isize);
+    raw.into_iter().map(|h| HWND(h as *mut c_void)).collect()
+}
+
+/// Finds overflow icon UIA elements inside `TopLevelWindowForOverflowXamlIsland`,
+/// searching XAML bridge children first and falling back to Button control type
+/// for Windows 11 24H2+ builds where `AutomationId` may vary.
+unsafe fn query_win11_overflow_elements(
+    automation: &IUIAutomation2,
+    overflow: HWND,
+) -> Vec<IUIAutomationElement> {
+    let mut out = Vec::new();
+    let Ok(cond_notify) = (unsafe {
+        automation.CreatePropertyCondition(UIA_AutomationIdPropertyId, &"NotifyItemIcon".into())
+    }) else {
+        return out;
+    };
+    let cond_button = unsafe {
+        automation
+            .CreatePropertyCondition(UIA_ControlTypePropertyId, &UIA_ButtonControlTypeId.0.into())
+            .ok()
+    };
+
+    for hwnd in collect_xaml_roots(overflow) {
+        let Ok(root) = (unsafe { automation.ElementFromHandle(hwnd) }) else {
+            continue;
+        };
+        if let Ok(nodes) = unsafe { root.FindAll(TreeScope_Descendants, &cond_notify) }
+            && let Ok(len) = unsafe { nodes.Length() }
+            && len > 0
+        {
+            for i in 0..len.min(64) {
+                if let Ok(el) = unsafe { nodes.GetElement(i) } {
+                    out.push(el);
+                }
+            }
+            return out;
+        }
+        if let Some(ref cond) = cond_button
+            && let Ok(nodes) = unsafe { root.FindAll(TreeScope_Descendants, cond) }
+            && let Ok(len) = unsafe { nodes.Length() }
+            && len > 0
+        {
+            for i in 0..len.min(64) {
+                if let Ok(el) = unsafe { nodes.GetElement(i) } {
+                    out.push(el);
+                }
+            }
+            return out;
+        }
+    }
+    out
+}
+
+/// Temporarily makes `TopLevelWindowForOverflowXamlIsland` completely transparent
+/// while priming its lazy XAML tree, and always restores its original style/alpha.
+struct OverflowVeil {
+    hwnd: HWND,
+    prev_ex: isize,
+}
+
+impl OverflowVeil {
+    fn apply(hwnd: HWND) -> Self {
+        // SAFETY: Applies temporary alpha=0 veil to Explorer's overflow window; restored in Drop.
+        let prev_ex = unsafe {
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            if (ex as u32 & WS_EX_LAYERED.0) == 0 {
+                let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED.0 as isize);
+            }
+            let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 0, LWA_ALPHA);
+            ex
+        };
+        Self { hwnd, prev_ex }
+    }
+}
+
+impl Drop for OverflowVeil {
+    fn drop(&mut self) {
+        // SAFETY: Restores Explorer's overflow window alpha and extended style.
+        unsafe {
+            let _ = SetLayeredWindowAttributes(self.hwnd, COLORREF(0), 255, LWA_ALPHA);
+            if (self.prev_ex as u32 & WS_EX_LAYERED.0) == 0 {
+                let _ = SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, self.prev_ex);
+            }
+        }
+    }
+}
+
+/// Invokes the taskbar's `SystemTrayIcon` overflow chevron (`^`) once to force
+/// Windows 11's lazy XAML `TopLevelWindowForOverflowXamlIsland` to materialize
+/// its `NotifyItemIcon` buttons, while keeping it veiled so nothing flashes.
+unsafe fn invoke_win11_chevron(automation: &IUIAutomation2) -> bool {
+    let Ok(taskbar) = (unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }) else {
+        return false;
+    };
+    let Ok(cond) = (unsafe {
+        automation.CreatePropertyCondition(UIA_AutomationIdPropertyId, &"SystemTrayIcon".into())
+    }) else {
+        return false;
+    };
+    let Ok(walker) = (unsafe { automation.RawViewWalker() }) else {
+        return false;
+    };
+
+    for hwnd in collect_xaml_roots(taskbar) {
+        let Ok(root) = (unsafe { automation.ElementFromHandle(hwnd) }) else {
+            continue;
+        };
+        let Ok(nodes) = (unsafe { root.FindAll(TreeScope_Descendants, &cond) }) else {
+            continue;
+        };
+        let Ok(count) = (unsafe { nodes.Length() }) else {
+            continue;
+        };
+        if count <= 0 {
+            continue;
+        }
+        for i in 0..count.min(32) {
+            let Ok(el) = (unsafe { nodes.GetElement(i) }) else {
+                continue;
+            };
+            if !unsafe { el.CurrentIsEnabled() }.is_ok_and(|e| e.as_bool()) {
+                continue;
+            }
+            let mut visited = 0u8;
+            if !has_chevron_glyph(&walker, &el, 0, &mut visited) {
+                continue;
+            }
+            if let Ok(inv) =
+                unsafe { el.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) }
+                && unsafe { inv.Invoke() }.is_ok()
+            {
+                return true;
+            }
+        }
+        break;
+    }
+    false
+}
+
+fn has_chevron_glyph(
+    walker: &windows::Win32::UI::Accessibility::IUIAutomationTreeWalker,
+    node: &IUIAutomationElement,
+    depth: u8,
+    visited: &mut u8,
+) -> bool {
+    if depth > 6 || *visited >= 24 {
+        return false;
+    }
+    *visited += 1;
+    // SAFETY: Read-only UIA property & raw tree walk on taskbar chevron.
+    unsafe {
+        if let Ok(name) = node.CurrentName() {
+            let s = name.to_string();
+            if s.contains('\u{E70E}') || s.contains('\u{E70D}') || s.contains('\u{E971}') {
+                return true;
+            }
+        }
+        let mut child = walker.GetFirstChildElement(node).ok();
+        while let Some(current) = child {
+            if has_chevron_glyph(walker, &current, depth + 1, visited) {
+                return true;
+            }
+            child = walker.GetNextSiblingElement(&current).ok();
+        }
+    }
+    false
+}
+
+fn match_win11_exe(reg: &[Win11RegRecord], raw_name: &str) -> Option<String> {
+    let name_lower = raw_name.to_ascii_lowercase();
+    let matches_tooltip = |r: &Win11RegRecord| {
+        !r.tooltip.is_empty() && {
+            let tip = r.tooltip.to_ascii_lowercase();
+            tip.contains(&name_lower) || name_lower.contains(&tip)
+        }
+    };
+    let matches_stem = |r: &Win11RegRecord| {
+        r.exe_stem
+            .as_deref()
+            .is_some_and(|stem| stem.len() >= 3 && name_lower.contains(stem))
+    };
+
+    reg.iter()
+        .filter(|r| !r.promoted)
+        .find(|r| matches_tooltip(r))
+        .or_else(|| reg.iter().filter(|r| !r.promoted).find(|r| matches_stem(r)))
+        .or_else(|| reg.iter().find(|r| matches_tooltip(r)))
+        .or_else(|| reg.iter().find(|r| matches_stem(r)))
+        .and_then(|r| r.exe_path.clone())
+}
+
+fn extract_win11_apps(elements: &[IUIAutomationElement]) -> Vec<TrayApp> {
+    let reg = read_win11_registry();
+    let mut apps = Vec::with_capacity(elements.len());
+    let mut seen = HashSet::new();
+    for el in elements {
+        // SAFETY: Read-only UIA property queries on live overflow elements.
+        unsafe {
+            if !el.CurrentIsEnabled().map(|b| b.as_bool()).unwrap_or(true) {
+                continue;
+            }
+            let raw_name = el
+                .CurrentName()
+                .map(|s| s.to_string())
+                .unwrap_or_default()
+                .trim()
+                .to_owned();
+            if raw_name.is_empty() || !seen.insert(raw_name.clone()) {
+                continue;
+            }
+            let matched_exe = match_win11_exe(&reg, &raw_name);
+            let icon = matched_exe
+                .as_deref()
+                .and_then(|p| crate::icons::load_icon(p, 48).ok());
+            apps.push(TrayApp {
+                name: raw_name
+                    .lines()
+                    .next()
+                    .unwrap_or(&raw_name)
+                    .trim()
+                    .to_owned(),
+                exe_path: matched_exe.clone(),
+                icon,
+                target: TrayTarget::Win11 {
+                    name: raw_name,
+                    exe_path: matched_exe,
+                },
+            });
+        }
+    }
+    apps
 }
 
 fn list_win11_overflow() -> Vec<TrayApp> {
@@ -517,77 +790,60 @@ fn list_win11_overflow() -> Vec<TrayApp> {
     let result = (|| -> Option<Vec<TrayApp>> {
         // SAFETY: Read-only UIA queries on Windows 11's overflow island window.
         unsafe {
-            let overflow = FindWindowW(w!("TopLevelWindowForOverflowXamlIsland"), None).ok()?;
             let automation: IUIAutomation2 =
                 CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).ok()?;
-            let _ = automation.SetConnectionTimeout(600);
-            let _ = automation.SetTransactionTimeout(600);
-            let root = automation.ElementFromHandle(overflow).ok()?;
-            let cache = automation.CreateCacheRequest().ok()?;
-            let _ = cache.AddProperty(UIA_NamePropertyId);
-            let _ = cache.AddProperty(UIA_IsEnabledPropertyId);
-            let condition = automation
-                .CreatePropertyCondition(UIA_AutomationIdPropertyId, &"NotifyItemIcon".into())
-                .ok()?;
-            let nodes = root
-                .FindAllBuildCache(TreeScope_Descendants, &condition, &cache)
-                .ok()?;
-            let len = nodes.Length().ok()?.min(64);
-            if len == 0 {
+            let _ = automation.SetConnectionTimeout(700);
+            let _ = automation.SetTransactionTimeout(700);
+            let _ = automation.SetAutoSetFocus(false);
+
+            if let Ok(overflow) = FindWindowW(w!("TopLevelWindowForOverflowXamlIsland"), None) {
+                let elements = query_win11_overflow_elements(&automation, overflow);
+                let apps = extract_win11_apps(&elements);
+                if !apps.is_empty() {
+                    return Some(apps);
+                }
+            }
+
+            // Cold-start path: on Windows 11, `TopLevelWindowForOverflowXamlIsland`
+            // does not materialize its XAML icon tree until the overflow chevron is
+            // opened once. Prime it invisibly with alpha=0, read the icons, then hide it.
+            let existing = FindWindowW(w!("TopLevelWindowForOverflowXamlIsland"), None).ok();
+            let mut veil = existing.map(OverflowVeil::apply);
+            if !invoke_win11_chevron(&automation) {
                 return None;
             }
-            let reg = read_win11_registry();
-            let mut apps = Vec::with_capacity(len as usize);
-            let mut seen = HashSet::new();
-            for i in 0..len {
-                let Ok(el) = nodes.GetElement(i) else {
-                    continue;
-                };
-                if !el.CachedIsEnabled().map(|b| b.as_bool()).unwrap_or(true) {
-                    continue;
+            let deadline = Instant::now() + Duration::from_millis(260);
+            let mut apps = Vec::new();
+            let mut overflow_hwnd = existing;
+            while Instant::now() < deadline {
+                if overflow_hwnd.is_none()
+                    && let Ok(h) = FindWindowW(w!("TopLevelWindowForOverflowXamlIsland"), None)
+                {
+                    veil = Some(OverflowVeil::apply(h));
+                    overflow_hwnd = Some(h);
                 }
-                let raw_name = el
-                    .CachedName()
-                    .map(|s| s.to_string())
-                    .unwrap_or_default()
-                    .trim()
-                    .to_owned();
-                if raw_name.is_empty() || !seen.insert(raw_name.clone()) {
-                    continue;
+                if let Some(h) = overflow_hwnd {
+                    let elements = query_win11_overflow_elements(&automation, h);
+                    apps = extract_win11_apps(&elements);
+                    if !apps.is_empty() {
+                        break;
+                    }
                 }
-                let name_lower = raw_name.to_lowercase();
-                let matched_exe = reg
-                    .iter()
-                    .filter(|r| !r.promoted)
-                    .find(|r| {
-                        !r.tooltip.is_empty()
-                            && (r.tooltip.to_lowercase().contains(&name_lower)
-                                || name_lower.contains(&r.tooltip.to_lowercase()))
-                    })
-                    .or_else(|| {
-                        reg.iter().find(|r| {
-                            !r.tooltip.is_empty()
-                                && (r.tooltip.to_lowercase().contains(&name_lower)
-                                    || name_lower.contains(&r.tooltip.to_lowercase()))
-                        })
-                    })
-                    .and_then(|r| r.exe_path.clone());
-                let icon = matched_exe
-                    .as_deref()
-                    .and_then(|p| crate::icons::load_icon(p, 48).ok());
-                apps.push(TrayApp {
-                    name: raw_name
-                        .lines()
-                        .next()
-                        .unwrap_or(&raw_name)
-                        .trim()
-                        .to_owned(),
-                    exe_path: matched_exe,
-                    icon,
-                    target: TrayTarget::Win11 { name: raw_name },
-                });
+                std::thread::sleep(Duration::from_millis(25));
             }
-            Some(apps)
+            // Close the invisibly primed overflow cleanly so Explorer's chevron
+            // toggle state stays synchronized, then remove the alpha=0 veil.
+            if let Some(h) = overflow_hwnd
+                && IsWindowVisible(h).as_bool()
+            {
+                let _ = invoke_win11_chevron(&automation);
+                std::thread::sleep(Duration::from_millis(30));
+                if IsWindowVisible(h).as_bool() {
+                    let _ = ShowWindow(h, SW_HIDE);
+                }
+            }
+            drop(veil);
+            (!apps.is_empty()).then_some(apps)
         }
     })();
     if com_ok {
@@ -642,27 +898,56 @@ pub fn is_popup_menu_open(target: &TrayTarget) -> bool {
         {
             return true;
         }
-        if let TrayTarget::Win10 { hwnd, .. } = target {
-            let hwnd = HWND(*hwnd as *mut c_void);
-            let mut target_pid = 0u32;
-            let tid = GetWindowThreadProcessId(hwnd, Some(&mut target_pid));
-            if tid != 0 {
-                let mut info = GUITHREADINFO {
-                    cbSize: size_of::<GUITHREADINFO>() as u32,
-                    ..Default::default()
-                };
-                if GetGUIThreadInfo(tid, &mut info).is_ok()
-                    && (info.flags.0 & (GUI_INMENUMODE.0 | GUI_POPUPMENUMODE.0)) != 0
-                {
-                    return true;
+        match target {
+            TrayTarget::Win10 { hwnd, .. } => {
+                let hwnd = HWND(*hwnd as *mut c_void);
+                let mut target_pid = 0u32;
+                let tid = GetWindowThreadProcessId(hwnd, Some(&mut target_pid));
+                if tid != 0 {
+                    let mut info = GUITHREADINFO {
+                        cbSize: size_of::<GUITHREADINFO>() as u32,
+                        ..Default::default()
+                    };
+                    if GetGUIThreadInfo(tid, &mut info).is_ok()
+                        && (info.flags.0 & (GUI_INMENUMODE.0 | GUI_POPUPMENUMODE.0)) != 0
+                    {
+                        return true;
+                    }
+                }
+                if target_pid != 0 {
+                    let fg = GetForegroundWindow();
+                    if !fg.is_invalid() && IsWindowVisible(fg).as_bool() {
+                        let mut fg_pid = 0u32;
+                        GetWindowThreadProcessId(fg, Some(&mut fg_pid));
+                        if fg_pid == target_pid {
+                            let style = GetWindowLongPtrW(fg, GWL_STYLE) as u32;
+                            let ex = GetWindowLongPtrW(fg, GWL_EXSTYLE) as u32;
+                            if (style & WS_CAPTION.0) == 0
+                                || (ex & (WS_EX_TOPMOST.0 | WS_EX_TOOLWINDOW.0)) != 0
+                            {
+                                return true;
+                            }
+                        }
+                    }
                 }
             }
-            if target_pid != 0 {
+            TrayTarget::Win11 { .. } => {
                 let fg = GetForegroundWindow();
                 if !fg.is_invalid() && IsWindowVisible(fg).as_bool() {
                     let mut fg_pid = 0u32;
-                    GetWindowThreadProcessId(fg, Some(&mut fg_pid));
-                    if fg_pid == target_pid {
+                    let fg_tid = GetWindowThreadProcessId(fg, Some(&mut fg_pid));
+                    if fg_pid != 0 && fg_pid != GetCurrentProcessId() {
+                        if fg_tid != 0 {
+                            let mut info = GUITHREADINFO {
+                                cbSize: size_of::<GUITHREADINFO>() as u32,
+                                ..Default::default()
+                            };
+                            if GetGUIThreadInfo(fg_tid, &mut info).is_ok()
+                                && (info.flags.0 & (GUI_INMENUMODE.0 | GUI_POPUPMENUMODE.0)) != 0
+                            {
+                                return true;
+                            }
+                        }
                         let style = GetWindowLongPtrW(fg, GWL_STYLE) as u32;
                         let ex = GetWindowLongPtrW(fg, GWL_EXSTYLE) as u32;
                         if (style & WS_CAPTION.0) == 0
@@ -723,13 +1008,15 @@ pub fn invoke_icon(target: &TrayTarget, click: TrayClick) {
                 }
             }
         }
-        TrayTarget::Win11 { name } => {
+        TrayTarget::Win11 { name, exe_path } => {
             let name = name.clone();
+            let exe_path = exe_path.clone();
             let _ = std::thread::Builder::new()
                 .name("muelle-tray-invoke".into())
                 .spawn(move || {
                     // SAFETY: MTA COM lifetime for this short-lived invocation thread.
                     let com_ok = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() };
+                    let mut handled = false;
                     unsafe {
                         if let Ok(overflow) =
                             FindWindowW(w!("TopLevelWindowForOverflowXamlIsland"), None)
@@ -739,42 +1026,65 @@ pub fn invoke_icon(target: &TrayTarget, click: TrayClick) {
                                 CLSCTX_INPROC_SERVER,
                             )
                         {
-                            let _ = automation.SetConnectionTimeout(600);
-                            let _ = automation.SetTransactionTimeout(600);
-                            if let Ok(root) = automation.ElementFromHandle(overflow)
-                                && let Ok(cond) = automation.CreatePropertyCondition(
-                                    UIA_AutomationIdPropertyId,
-                                    &"NotifyItemIcon".into(),
-                                )
-                                && let Ok(nodes) = root.FindAll(TreeScope_Descendants, &cond)
-                                && let Ok(len) = nodes.Length()
-                            {
-                                for i in 0..len.min(64) {
-                                    let Ok(el) = nodes.GetElement(i) else {
-                                        continue;
-                                    };
-                                    let el_name = el
-                                        .CurrentName()
-                                        .map(|s| s.to_string())
-                                        .unwrap_or_default()
-                                        .trim()
-                                        .to_owned();
-                                    if el_name == name {
-                                        let _ = AllowSetForegroundWindow(ASFW_ANY);
-                                        if click == TrayClick::Right {
-                                            if let Ok(el3) = el.cast::<IUIAutomationElement3>() {
-                                                let _ = el3.ShowContextMenu();
-                                            }
-                                        } else if let Ok(inv) = el
-                                            .GetCurrentPatternAs::<IUIAutomationInvokePattern>(
-                                                UIA_InvokePatternId,
-                                            )
-                                        {
-                                            let _ = inv.Invoke();
+                            let _ = automation.SetConnectionTimeout(700);
+                            let _ = automation.SetTransactionTimeout(700);
+                            let _ = automation.SetAutoSetFocus(false);
+                            let first_line = name.lines().next().unwrap_or(&name).trim();
+                            let try_dispatch = |elements: &[IUIAutomationElement]| -> bool {
+                                let target_el = elements
+                                    .iter()
+                                    .find(|el| {
+                                        el.CurrentName()
+                                            .map(|s| s.to_string())
+                                            .unwrap_or_default()
+                                            .trim()
+                                            == name
+                                    })
+                                    .or_else(|| {
+                                        elements.iter().find(|el| {
+                                            let cur = el
+                                                .CurrentName()
+                                                .map(|s| s.to_string())
+                                                .unwrap_or_default();
+                                            cur.lines().next().unwrap_or(&cur).trim() == first_line
+                                        })
+                                    });
+                                let Some(el) = target_el else {
+                                    return false;
+                                };
+                                let _ = AllowSetForegroundWindow(ASFW_ANY);
+                                if click == TrayClick::Right {
+                                    el.cast::<IUIAutomationElement3>()
+                                        .is_ok_and(|el3| el3.ShowContextMenu().is_ok())
+                                } else {
+                                    el.GetCurrentPatternAs::<IUIAutomationInvokePattern>(
+                                        UIA_InvokePatternId,
+                                    )
+                                    .is_ok_and(|inv| inv.Invoke().is_ok())
+                                }
+                            };
+
+                            let elements = query_win11_overflow_elements(&automation, overflow);
+                            handled = try_dispatch(&elements);
+
+                            // If Windows 11 refused Invoke/ShowContextMenu while the XAML island
+                            // was hidden/collapsed, prime it invisibly and retry once.
+                            if !handled {
+                                let veil = OverflowVeil::apply(overflow);
+                                if invoke_win11_chevron(&automation) {
+                                    std::thread::sleep(Duration::from_millis(60));
+                                    let fresh =
+                                        query_win11_overflow_elements(&automation, overflow);
+                                    handled = try_dispatch(&fresh);
+                                    if IsWindowVisible(overflow).as_bool() {
+                                        let _ = invoke_win11_chevron(&automation);
+                                        std::thread::sleep(Duration::from_millis(30));
+                                        if IsWindowVisible(overflow).as_bool() {
+                                            let _ = ShowWindow(overflow, SW_HIDE);
                                         }
-                                        break;
                                     }
                                 }
+                                drop(veil);
                             }
                         }
                     }
@@ -782,6 +1092,12 @@ pub fn invoke_icon(target: &TrayTarget, click: TrayClick) {
                         unsafe {
                             CoUninitialize();
                         }
+                    }
+                    if !handled
+                        && click != TrayClick::Right
+                        && let Some(path) = exe_path.as_deref()
+                    {
+                        let _ = crate::notifications::open_notification(path, &name, None);
                     }
                 });
         }

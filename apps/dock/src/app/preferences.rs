@@ -268,6 +268,15 @@ impl App {
         if !self.config.notification_center {
             self.notification_center = None;
         }
+        if !self.config.hidden_icons_panel {
+            self.tray_panel = None;
+        }
+        if !self.config.low_battery_alert {
+            self.battery_alert = None;
+        } else {
+            let _ = self.check_low_battery();
+        }
+        self.sync_shake_cursor();
         self.update_menu_bar_app()?;
         self.calm_windows();
         if appearance_changed {

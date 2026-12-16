@@ -731,6 +731,91 @@ impl App {
         Ok(())
     }
 
+    pub(super) fn check_low_battery(&mut self) -> Result<()> {
+        if !self.config.low_battery_alert {
+            if let Some(alert) = self.battery_alert.as_mut() {
+                alert.hide();
+            }
+            return Ok(());
+        }
+        let action = self.battery_tracker.update(muelle_shell::system::battery());
+        match action {
+            crate::battery_alert::BatteryAlertAction::Show { percent, critical } => {
+                if self.battery_alert.is_none() {
+                    self.battery_alert = Some(crate::battery_alert::BatteryAlert::new(&self.gfx)?);
+                }
+                if let Some(primary) = muelle_shell::system::primary_monitor()
+                    && let Some(alert) = self.battery_alert.as_mut()
+                {
+                    alert.show(&self.gfx, percent, critical, primary.screen, primary.scale)?;
+                }
+            }
+            crate::battery_alert::BatteryAlertAction::Hide => {
+                if let Some(alert) = self.battery_alert.as_mut() {
+                    alert.hide();
+                }
+            }
+            crate::battery_alert::BatteryAlertAction::NoChange => {}
+        }
+        Ok(())
+    }
+
+    pub(super) fn battery_alert_hover(&mut self, x: f32, y: f32) -> Result<()> {
+        if let Some(alert) = self.battery_alert.as_mut() {
+            alert.on_hover(&self.gfx, x, y)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn battery_alert_leave(&mut self) -> Result<()> {
+        if let Some(alert) = self.battery_alert.as_mut() {
+            alert.on_leave(&self.gfx)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn battery_alert_click(&mut self, x: f32, y: f32) {
+        if let Some(alert) = self.battery_alert.as_mut()
+            && alert.on_click(x, y)
+        {
+            self.battery_tracker.dismiss();
+        }
+    }
+
+    pub(super) fn sync_shake_cursor(&mut self) {
+        if self.config.shake_to_locate {
+            if self.shake_watch.is_none() {
+                self.shake_watch = muelle_shell::shake_cursor::ShakeWatch::start(
+                    self.input.0 as isize,
+                    super::CURSOR_SHAKE,
+                );
+            }
+        } else {
+            self.shake_watch = None;
+            self.cursor_locate = None;
+        }
+    }
+
+    pub(super) fn cursor_locate_shake(&mut self) -> Result<()> {
+        if !self.config.shake_to_locate {
+            return Ok(());
+        }
+        if self.cursor_locate.is_none() {
+            self.cursor_locate = Some(crate::cursor_locate::CursorLocate::new(&self.gfx)?);
+        }
+        if let Some(overlay) = self.cursor_locate.as_mut() {
+            overlay.on_shake()?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn cursor_locate_tick(&mut self) -> Result<()> {
+        if let Some(overlay) = self.cursor_locate.as_mut() {
+            overlay.tick()?;
+        }
+        Ok(())
+    }
+
     pub(super) fn tray_panel_menu_tick(&mut self) -> Result<()> {
         if let Some(tp) = self.tray_panel.as_mut() {
             tp.on_menu_tick();

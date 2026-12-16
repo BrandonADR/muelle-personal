@@ -464,5 +464,9 @@
   "notificationCenter": "Notification Center & Calendar",
   "notificationCenterHint": "Opens Muelle's unified glass Notifications and Calendar panel from the menu bar clock or bell.",
   "hiddenIconsPanel": "बैकग्राउंड ऐप्स पैनल",
-  "hiddenIconsPanelHint": "मेनू बार में छिपे आइकन तीर पर क्लिक करने पर Muelle का ग्लास पैनल खोलता है।"
+  "hiddenIconsPanelHint": "मेनू बार में छिपे आइकन तीर पर क्लिक करने पर Muelle का ग्लास पैनल खोलता है।",
+  "lowBatteryAlert": "कम बैटरी अलर्ट",
+  "lowBatteryAlertHint": "चार्जर के बिना 20%, 10% और 5% बैटरी पर macOS जैसा फ़्लोटिंग बैनर दिखाता है।",
+  "shakeToLocate": "पता लगाने के लिए कर्सर हिलाएँ",
+  "shakeToLocateHint": "macOS की तरह माउस को तेज़ी से इधर-उधर हिलाने पर कर्सर अस्थायी रूप से बड़ा हो जाता है।"
 }

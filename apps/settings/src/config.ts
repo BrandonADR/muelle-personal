@@ -273,6 +273,10 @@ export interface Config {
   notificationCenter?: boolean;
   /** macOS-style glass panel for hidden background tray apps from the menu bar chevron. */
   hiddenIconsPanel?: boolean;
+  /** macOS-style floating glass Low Battery alert banner when unplugged at <= 20%. */
+  lowBatteryAlert?: boolean;
+  /** macOS-style Shake Mouse Pointer to Locate cursor enlargement effect. */
+  shakeToLocate?: boolean;
   menuBarCircle?: boolean;
   menuBarCircleMenu?: boolean;
   menuBarIcon?: MenuBarIcon;

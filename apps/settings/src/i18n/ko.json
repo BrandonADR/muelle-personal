@@ -464,5 +464,9 @@
   "notificationCenter": "알림 센터 및 캘린더",
   "notificationCenterHint": "메뉴 막대의 시계나 종에서 통합 알림 및 캘린더 패널을 엽니다.",
   "hiddenIconsPanel": "백그라운드 앱 패널",
-  "hiddenIconsPanelHint": "메뉴 막대의 숨겨진 아이콘 화살표를 클릭할 때 Muelle 글래스 패널을 엽니다."
+  "hiddenIconsPanelHint": "메뉴 막대의 숨겨진 아이콘 화살표를 클릭할 때 Muelle 글래스 패널을 엽니다.",
+  "lowBatteryAlert": "배터리 부족 알림",
+  "lowBatteryAlertHint": "전원이 연결되지 않은 상태에서 배터리가 20%, 10%, 5%일 때 macOS 스타일 배너를 표시합니다.",
+  "shakeToLocate": "마우스 포인터를 흔들어 위치 찾기",
+  "shakeToLocateHint": "macOS처럼 마우스를 좌우로 빠르게 흔들면 커서가 잠시 커집니다."
 }

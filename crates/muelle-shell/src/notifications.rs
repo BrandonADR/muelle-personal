@@ -3,23 +3,48 @@
 //! system-provided `winsqlite3.dll` (no extra Rust dependencies required).
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use windows::{
     Win32::{
-        Foundation::FreeLibrary,
-        System::LibraryLoader::{GetProcAddress, LoadLibraryW},
+        Foundation::{CloseHandle, FreeLibrary, HWND, LPARAM},
+        System::{
+            Com::{
+                CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+                CoTaskMemFree, CoUninitialize,
+            },
+            LibraryLoader::{GetProcAddress, LoadLibraryW},
+            Threading::{
+                OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+                QueryFullProcessImageNameW,
+            },
+        },
+        UI::{
+            Shell::{
+                AO_NONE, ApplicationActivationManager, IApplicationActivationManager,
+                KF_FLAG_DEFAULT, SHGetKnownFolderPath, ShellExecuteW,
+            },
+            WindowsAndMessaging::{
+                ASFW_ANY, AllowSetForegroundWindow, EnumWindows, GetWindowTextW,
+                GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_RESTORE, SW_SHOWNORMAL,
+                SetForegroundWindow, ShowWindow,
+            },
+        },
     },
-    core::{PCSTR, w},
+    core::{BOOL, GUID, HSTRING, PCSTR, PCWSTR, PWSTR, w},
 };
 
 /// A Windows toast notification ready for display in the Notification Center.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToastNotification {
     pub id: i64,
+    /// Raw Windows `NotificationHandler.PrimaryId` (AUMID or executable path).
+    pub app_id: String,
     pub app_name: String,
     pub title: String,
     pub body: String,
+    /// Optional safe URI (`https://`, `ms-settings:`, etc.) from the toast payload.
+    pub launch_uri: Option<String>,
     /// Unix timestamp in seconds (UTC), converted from Windows FILETIME.
     pub arrival_unix_secs: i64,
 }
@@ -205,6 +230,55 @@ pub(crate) fn parse_toast_xml(xml: &str) -> (String, String) {
     (title, body)
 }
 
+fn is_safe_uri(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    [
+        "https://",
+        "http://",
+        "ms-settings:",
+        "mailto:",
+        "windowsdefender:",
+        "outlookcal:",
+        "ms-clock:",
+        "ms-windows-store:",
+    ]
+    .iter()
+    .any(|prefix| lower.starts_with(prefix))
+}
+
+fn xml_attr(tag: &str, name: &str) -> Option<String> {
+    let bytes = tag.as_bytes();
+    let needle = name.as_bytes();
+    let mut i = 0;
+    while i + needle.len() + 2 < bytes.len() {
+        if bytes[i..].starts_with(needle)
+            && (i == 0 || bytes[i - 1].is_ascii_whitespace())
+            && bytes[i + needle.len()] == b'='
+        {
+            let quote = bytes[i + needle.len() + 1];
+            if quote == b'"' || quote == b'\'' {
+                let start = i + needle.len() + 2;
+                if let Some(rel_end) = bytes[start..].iter().position(|&b| b == quote) {
+                    let raw = &tag[start..start + rel_end];
+                    return Some(decode_xml_entities(raw).trim().to_owned());
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Extracts a safe launch URI from `<toast launch="...">` when present.
+pub(crate) fn parse_toast_launch_uri(xml: &str) -> Option<String> {
+    let start = xml.find("<toast")?;
+    let rest = &xml[start..];
+    let gt = rest.find('>')?;
+    let tag = &rest[..gt];
+    let launch = xml_attr(tag, "launch")?;
+    is_safe_uri(&launch).then_some(launch)
+}
+
 /// Turns a raw AppUserModelId (`PrimaryId`) into a clean display name when
 /// `HandlerAssets` does not have an explicit `DisplayName`.
 pub(crate) fn friendly_app_name(primary_id: &str) -> String {
@@ -280,7 +354,8 @@ pub fn list_recent(limit: usize) -> Vec<ToastNotification> {
                           WHERE ha.HandlerId = n.HandlerId AND ha.AssetKey = 'DisplayName' LIMIT 1), \
                          h.PrimaryId, '') AS AppName, \
                 n.Payload, \
-                n.ArrivalTime \
+                n.ArrivalTime, \
+                COALESCE(h.PrimaryId, '') AS PrimaryId \
          FROM Notification n \
          LEFT JOIN NotificationHandler h ON h.RecordId = n.HandlerId \
          WHERE n.Type = 'toast' AND n.Payload IS NOT NULL \
@@ -329,10 +404,22 @@ pub fn list_recent(limit: usize) -> Vec<ToastNotification> {
                 }
             };
             let arrival_ft = unsafe { (sql.column_int64)(stmt, 3) };
+            let app_id = unsafe {
+                let ptr = (sql.column_text)(stmt, 4);
+                if ptr.is_null() {
+                    String::new()
+                } else {
+                    CStr::from_ptr(ptr.cast::<c_char>())
+                        .to_string_lossy()
+                        .trim()
+                        .to_owned()
+                }
+            };
             let (title, body) = parse_toast_xml(&payload);
             if title.is_empty() && body.is_empty() {
                 continue;
             }
+            let launch_uri = parse_toast_launch_uri(&payload);
             let app_name =
                 if raw_app.contains('!') || raw_app.contains('\\') || raw_app.contains('_') {
                     friendly_app_name(&raw_app)
@@ -343,9 +430,11 @@ pub fn list_recent(limit: usize) -> Vec<ToastNotification> {
                 };
             out.push(ToastNotification {
                 id,
+                app_id,
                 app_name,
                 title,
                 body,
+                launch_uri,
                 arrival_unix_secs: filetime_to_unix_secs(arrival_ft),
             });
         }
@@ -358,6 +447,246 @@ pub fn list_recent(limit: usize) -> Vec<ToastNotification> {
         (sql.close_v2)(db);
     }
     out
+}
+
+fn shell_open(target: &str) -> bool {
+    let wide = HSTRING::from(target);
+    // SAFETY: Standard ShellExecuteW call for a URL, app path, or shell URI.
+    let res = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            PCWSTR(wide.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    res.0 as isize > 32
+}
+
+fn expand_known_folder_path(raw: &str) -> Option<PathBuf> {
+    if raw.starts_with('{') {
+        let end = raw.find('}')?;
+        let guid = GUID::try_from(&raw[1..end]).ok()?;
+        // SAFETY: Known folder string is freed with CoTaskMemFree.
+        let prefix = unsafe {
+            let path = SHGetKnownFolderPath(&guid, KF_FLAG_DEFAULT, None).ok()?;
+            let result = path.to_string().ok();
+            CoTaskMemFree(Some(path.0.cast()));
+            result?
+        };
+        Some(PathBuf::from(prefix).join(raw[end + 1..].trim_start_matches(['\\', '/'])))
+    } else {
+        Some(PathBuf::from(raw))
+    }
+}
+
+fn process_image_path(hwnd: HWND) -> Option<String> {
+    let mut pid = 0u32;
+    // SAFETY: Read-only PID query on a top-level window.
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    }
+    if pid == 0 {
+        return None;
+    }
+    // SAFETY: Minimal query-only process open; closed immediately after reading path.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()? };
+    let mut buf = [0u16; 520];
+    let mut len = buf.len() as u32;
+    let ok = unsafe {
+        let r = QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
+        .is_ok();
+        let _ = CloseHandle(handle);
+        r
+    };
+    (ok && len > 0).then(|| String::from_utf16_lossy(&buf[..len as usize]))
+}
+
+fn bring_window_to_front(hwnd: HWND) -> bool {
+    // SAFETY: Standard Win32 window restore and foreground activation.
+    unsafe {
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+        SetForegroundWindow(hwnd).as_bool()
+    }
+}
+
+fn focus_window_by_exe(target_exe: &Path) -> bool {
+    struct Search {
+        exe_lower: String,
+        found: Option<HWND>,
+    }
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        // SAFETY: `lparam` points to the stack-local `Search` struct.
+        let state = unsafe { &mut *(lparam.0 as *mut Search) };
+        if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+            return BOOL(1);
+        }
+        if let Some(path) = process_image_path(hwnd)
+            && path.to_ascii_lowercase() == state.exe_lower
+        {
+            state.found = Some(hwnd);
+            return BOOL(0);
+        }
+        BOOL(1)
+    }
+
+    let mut state = Search {
+        exe_lower: target_exe.to_string_lossy().to_ascii_lowercase(),
+        found: None,
+    };
+    // SAFETY: Enumerates top-level windows with stack-local state.
+    unsafe {
+        let _ = EnumWindows(Some(enum_proc), LPARAM((&raw mut state) as isize));
+    }
+    state.found.is_some_and(bring_window_to_front)
+}
+
+fn focus_window_by_name(app_name: &str) -> bool {
+    let needle = app_name.trim().to_ascii_lowercase();
+    if needle.is_empty() || needle == "windows" {
+        return false;
+    }
+    struct Search {
+        needle: String,
+        found: Option<HWND>,
+    }
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        // SAFETY: `lparam` points to the stack-local `Search` struct.
+        let state = unsafe { &mut *(lparam.0 as *mut Search) };
+        if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+            return BOOL(1);
+        }
+        if let Some(path) = process_image_path(hwnd) {
+            let stem = Path::new(&path)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if !stem.is_empty() && (stem == state.needle || stem.contains(&state.needle)) {
+                state.found = Some(hwnd);
+                return BOOL(0);
+            }
+        }
+        let mut title = [0u16; 256];
+        let len = unsafe { GetWindowTextW(hwnd, &mut title) };
+        if len > 0 {
+            let text = String::from_utf16_lossy(&title[..len as usize]).to_ascii_lowercase();
+            if text.contains(&state.needle) {
+                state.found = Some(hwnd);
+                return BOOL(0);
+            }
+        }
+        BOOL(1)
+    }
+
+    let mut state = Search {
+        needle,
+        found: None,
+    };
+    // SAFETY: Enumerates top-level windows with stack-local state.
+    unsafe {
+        let _ = EnumWindows(Some(enum_proc), LPARAM((&raw mut state) as isize));
+    }
+    state.found.is_some_and(bring_window_to_front)
+}
+
+fn system_toast_uri(app_id: &str) -> Option<&'static str> {
+    let lower = app_id.to_ascii_lowercase();
+    if !lower.contains("systemtoast") && !lower.contains("windows.defender") {
+        return None;
+    }
+    if lower.contains("security") || lower.contains("defender") {
+        Some("windowsdefender:")
+    } else if lower.contains("update") {
+        Some("ms-settings:windowsupdate")
+    } else if lower.contains("bluetooth") || lower.contains("bth") {
+        Some("ms-settings:bluetooth")
+    } else if lower.contains("wifi") || lower.contains("network") {
+        Some("ms-settings:network")
+    } else if lower.contains("audio") || lower.contains("sound") {
+        Some("ms-settings:sound")
+    } else if lower.contains("display") {
+        Some("ms-settings:display")
+    } else if lower.contains("storage") {
+        Some("ms-settings:storagesense")
+    } else if lower.contains("power") || lower.contains("battery") {
+        Some("ms-settings:powersleep")
+    } else {
+        Some("ms-settings:notifications")
+    }
+}
+
+fn activate_aumid(app_id: &str) -> bool {
+    // SAFETY: Short-lived COM STA initialization for IApplicationActivationManager.
+    let com_ok = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
+    let activated = unsafe {
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+        CoCreateInstance::<_, IApplicationActivationManager>(
+            &ApplicationActivationManager,
+            None,
+            CLSCTX_LOCAL_SERVER,
+        )
+        .and_then(|mgr| {
+            let wide = HSTRING::from(app_id);
+            mgr.ActivateApplication(PCWSTR(wide.as_ptr()), PCWSTR::null(), AO_NONE)
+        })
+        .is_ok()
+    };
+    if com_ok {
+        // SAFETY: Balances CoInitializeEx on this thread.
+        unsafe {
+            CoUninitialize();
+        }
+    }
+    activated
+}
+
+/// Opens or focuses the application associated with a clicked notification.
+/// Safe to call from a background worker thread.
+pub fn open_notification(app_id: &str, app_name: &str, launch_uri: Option<&str>) -> bool {
+    if let Some(uri) = launch_uri
+        && is_safe_uri(uri)
+        && shell_open(uri)
+    {
+        return true;
+    }
+    if let Some(uri) = system_toast_uri(app_id)
+        && shell_open(uri)
+    {
+        return true;
+    }
+    let trimmed = app_id.trim();
+    if !trimmed.is_empty() {
+        let looks_like_path = trimmed.starts_with('{')
+            || trimmed.contains('\\')
+            || trimmed.contains('/')
+            || trimmed.to_ascii_lowercase().ends_with(".exe");
+        if looks_like_path && let Some(path) = expand_known_folder_path(trimmed) {
+            if focus_window_by_exe(&path) {
+                return true;
+            }
+            if path.exists() && shell_open(&path.to_string_lossy()) {
+                return true;
+            }
+        }
+        if activate_aumid(trimmed) {
+            return true;
+        }
+        if shell_open(&format!("shell:AppsFolder\\{trimmed}")) {
+            return true;
+        }
+    }
+    focus_window_by_name(app_name)
 }
 
 #[cfg(test)]
@@ -385,5 +714,33 @@ mod tests {
             "Discord"
         );
         assert_eq!(friendly_app_name(""), "Windows");
+    }
+
+    #[test]
+    fn extracts_safe_launch_uri_and_maps_system_toasts() {
+        assert_eq!(
+            parse_toast_launch_uri(
+                r#"<toast launch="https://example.com/a&amp;b"><visual/></toast>"#
+            ),
+            Some("https://example.com/a&b".to_owned())
+        );
+        assert_eq!(
+            parse_toast_launch_uri(
+                r#"<toast launch="action=openChat&amp;id=42"><visual/></toast>"#
+            ),
+            None
+        );
+        assert_eq!(
+            system_toast_uri("Windows.SystemToast.SecurityAndMaintenance"),
+            Some("windowsdefender:")
+        );
+        assert_eq!(
+            system_toast_uri("Windows.SystemToast.WindowsUpdate.Notification"),
+            Some("ms-settings:windowsupdate")
+        );
+        assert_eq!(
+            system_toast_uri("5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App"),
+            None
+        );
     }
 }

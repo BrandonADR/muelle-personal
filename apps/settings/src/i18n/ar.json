@@ -464,5 +464,9 @@
   "notificationCenter": "Notification Center & Calendar",
   "notificationCenterHint": "Opens Muelle's unified glass Notifications and Calendar panel from the menu bar clock or bell.",
   "hiddenIconsPanel": "لوحة تطبيقات الخلفية",
-  "hiddenIconsPanelHint": "تفتح لوحة Muelle الزجاجية عند النقر على سهم الأيقونات المخفية في شريط القوائم."
+  "hiddenIconsPanelHint": "تفتح لوحة Muelle الزجاجية عند النقر على سهم الأيقونات المخفية في شريط القوائم.",
+  "lowBatteryAlert": "تنبيهات انخفاض البطارية",
+  "lowBatteryAlertHint": "يعرض شريطًا عائمًا بنمط macOS عند 20% و10% و5% بدون شاحن.",
+  "shakeToLocate": "هز مؤشر الماوس لتحديد موقعه",
+  "shakeToLocateHint": "يكبر المؤشر مؤقتًا عند تحريك الماوس بسرعة يمينًا ويسارًا كما في macOS."
 }

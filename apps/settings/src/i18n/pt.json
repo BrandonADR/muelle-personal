@@ -464,5 +464,9 @@
   "notificationCenter": "Central de Notificações e Calendário",
   "notificationCenterHint": "Abre o painel de vidro unificado de Notificações e Calendário na barra de menus.",
   "hiddenIconsPanel": "Painel de aplicativos em segundo plano",
-  "hiddenIconsPanelHint": "Abre o painel de vidro do Muelle ao clicar na seta de ícones ocultos na barra de menu."
+  "hiddenIconsPanelHint": "Abre o painel de vidro do Muelle ao clicar na seta de ícones ocultos na barra de menu.",
+  "lowBatteryAlert": "Alertas de bateria fraca",
+  "lowBatteryAlertHint": "Mostra um banner flutuante estilo macOS quando a bateria cai para 20%, 10% e 5% fora da tomada.",
+  "shakeToLocate": "Agitar o cursor para localizar",
+  "shakeToLocateHint": "Amplia temporariamente o ponteiro ao mover o mouse rapidamente de um lado para o outro, como no macOS."
 }

@@ -37,7 +37,7 @@ pub const STRINGS: Strings = Strings {
     yesterday: "昨天",
     search_apps: "搜索应用",
     pinned: "已固定",
-    recommended: "推荐项目",
+    recommended: "最近安装",
     all_apps: "所有应用",
     lock: "锁定",
     sleep: "睡眠",

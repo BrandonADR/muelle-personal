@@ -300,6 +300,10 @@ pub struct Config {
     pub notification_center: bool,
     /// macOS-style glass panel for hidden background tray icons (`^` / `<` chevron).
     pub hidden_icons_panel: bool,
+    /// macOS-style floating glass Low Battery alert banner when unplugged at <= 20%.
+    pub low_battery_alert: bool,
+    /// macOS-style Shake Mouse Pointer to Locate cursor enlargement effect.
+    pub shake_to_locate: bool,
     // Retired switches, whose saved values are ignored: the attention
     // indicator follows Windows' own "Show badges on taskbar apps"; icons
     // always bounce for attention; window previews always have a close
@@ -1054,8 +1058,8 @@ impl Default for Config {
             mascot_character: MascotCharacter::Santa,
             mascot_always_visible: true,
             mascot_break_reminder: false,
-            check_updates: true,
-            auto_update: true,
+            check_updates: false,
+            auto_update: false,
             language: Language::Auto,
             appearance: Appearance::Auto,
             menu_bar_appearance: None,
@@ -1067,6 +1071,8 @@ impl Default for Config {
             control_center: true,
             notification_center: true,
             hidden_icons_panel: true,
+            low_battery_alert: true,
+            shake_to_locate: true,
         }
     }
 }
@@ -1770,9 +1776,10 @@ mod tests {
         let config = load(&path).ok().flatten().unwrap_or_default();
         assert_eq!(config.icon_size, 56);
         assert!(config.show_indicators && config.show_recents && config.bounce_on_open);
-        assert!(config.check_updates);
-        // Files from before automatic updates get them, like new installs.
-        assert!(config.auto_update);
+        assert!(!config.check_updates);
+        assert!(!config.auto_update);
+        assert!(config.low_battery_alert);
+        assert!(config.shake_to_locate);
         assert!(config.ai_usage);
         assert!(config.menu_bar_music);
         assert!(!config.accessory_battery);

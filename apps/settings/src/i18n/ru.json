@@ -464,5 +464,9 @@
   "notificationCenter": "Notification Center & Calendar",
   "notificationCenterHint": "Opens Muelle's unified glass Notifications and Calendar panel from the menu bar clock or bell.",
   "hiddenIconsPanel": "Панель фоновых приложений",
-  "hiddenIconsPanelHint": "Открывает стеклянную панель Muelle при нажатии на стрелку скрытых значков в строке меню."
+  "hiddenIconsPanelHint": "Открывает стеклянную панель Muelle при нажатии на стрелку скрытых значков в строке меню.",
+  "lowBatteryAlert": "Уведомления о низком заряде",
+  "lowBatteryAlertHint": "Показывает плавающий баннер в стиле macOS при 20 %, 10 % и 5 % заряда без сети.",
+  "shakeToLocate": "Встряхнуть указатель для поиска",
+  "shakeToLocateHint": "Временно увеличивает курсор при быстром движении мыши из стороны в сторону, как в macOS."
 }

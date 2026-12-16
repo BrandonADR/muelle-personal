@@ -57,6 +57,9 @@ impl App {
         if let Some(tp) = &self.tray_panel {
             tp.refresh_backdrops(&self.gfx)?;
         }
+        if let Some(ba) = &self.battery_alert {
+            ba.refresh_backdrops(&self.gfx)?;
+        }
         Ok(())
     }
 
@@ -99,6 +102,9 @@ impl App {
         }
         if let Some(tp) = &self.tray_panel {
             tp.reset_backdrops(&self.gfx)?;
+        }
+        if let Some(ba) = &self.battery_alert {
+            ba.reset_backdrops(&self.gfx)?;
         }
         Ok(())
     }

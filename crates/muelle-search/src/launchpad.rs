@@ -684,8 +684,108 @@ impl Hidden {
     }
 }
 
+fn is_install_noise(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    [
+        "uninstall",
+        "desinstalar",
+        "readme",
+        "léeme",
+        "manual",
+        "license",
+        "licencia",
+        "website",
+        "documentation",
+        "release notes",
+        "help",
+        "ayuda",
+    ]
+    .iter()
+    .any(|word| lower.contains(word))
+}
+
+fn scan_start_menu_dir(
+    dir: &Path,
+    depth: u8,
+    out: &mut Vec<(std::time::SystemTime, String, String)>,
+) {
+    if depth > 3 {
+        return;
+    }
+    let Ok(listing) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for item in listing.flatten() {
+        let path = item.path();
+        let Ok(meta) = item.metadata() else {
+            continue;
+        };
+        if meta.is_dir() {
+            scan_start_menu_dir(&path, depth + 1, out);
+            continue;
+        }
+        let Some(name) = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_suffix(".lnk").or_else(|| n.strip_suffix(".LNK")))
+        else {
+            continue;
+        };
+        let trimmed = name.trim();
+        if trimmed.is_empty() || is_install_noise(trimmed) {
+            continue;
+        }
+        let created = meta.created().ok();
+        let modified = meta.modified().ok();
+        let when = match (created, modified) {
+            (Some(c), Some(m)) => c.max(m),
+            (Some(c), None) => c,
+            (None, Some(m)) => m,
+            (None, None) => continue,
+        };
+        out.push((
+            when,
+            trimmed.to_owned(),
+            path.to_string_lossy().into_owned(),
+        ));
+    }
+}
+
+/// Recently installed apps (newest first), discovered from the user and
+/// system Start Menu `Programs` folders on Windows 10 and Windows 11.
+/// Resolves shortcuts, so it runs on a thread with COM initialized.
+pub fn recently_installed_apps(limit: usize) -> Vec<Entry> {
+    let mut roots = Vec::new();
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        roots.push(PathBuf::from(appdata).join(r"Microsoft\Windows\Start Menu\Programs"));
+    }
+    if let Some(progdata) = std::env::var_os("ProgramData") {
+        roots.push(PathBuf::from(progdata).join(r"Microsoft\Windows\Start Menu\Programs"));
+    }
+    let mut links = Vec::new();
+    for root in roots {
+        scan_start_menu_dir(&root, 0, &mut links);
+    }
+    links.sort_by_key(|link| std::cmp::Reverse(link.0));
+    let mut seen = std::collections::HashSet::new();
+    let mut result = Vec::with_capacity(limit);
+    for (_, name, path) in links {
+        if result.len() >= limit {
+            break;
+        }
+        if !seen.insert(name.to_ascii_lowercase()) {
+            continue;
+        }
+        if crate::shell::file_behind(&path).is_some() {
+            result.push(Entry::new(Kind::App, name, path));
+        }
+    }
+    result
+}
+
 /// The files opened lately, newest first, from Windows' own Recent folder.
 /// Resolves shortcuts, so it runs on a thread with COM initialized.
+#[allow(dead_code)]
 pub fn recent_files(limit: usize) -> Vec<Entry> {
     let Some(folder) = std::env::var_os("APPDATA") else {
         return Vec::new();

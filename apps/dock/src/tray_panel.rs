@@ -353,8 +353,9 @@ impl TrayPanel {
     }
 
     pub fn on_deactivate(&mut self) {
-        // Keep the panel open while an app's right-click context menu is active.
-        if self.active_menu.is_some() {
+        // Keep the panel open while an app's right-click context menu is active
+        // or while an initial Windows 11 overflow refresh is priming XAML icons.
+        if self.active_menu.is_some() || self.pending.is_some() {
             return;
         }
         self.hide();
@@ -445,6 +446,12 @@ impl TrayPanel {
             }
             if self.visible {
                 self.render(gfx)?;
+                if self.active_menu.is_none() {
+                    // SAFETY: Reclaims focus after Windows 11 cold-start priming so clicking outside dismisses us.
+                    unsafe {
+                        let _ = SetForegroundWindow(self.hwnd);
+                    }
+                }
             }
         }
         Ok(())

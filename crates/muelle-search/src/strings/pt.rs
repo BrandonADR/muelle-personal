@@ -37,7 +37,7 @@ pub const STRINGS: Strings = Strings {
     yesterday: "Ontem",
     search_apps: "Pesquisar aplicativos",
     pinned: "Fixados",
-    recommended: "Recomendados",
+    recommended: "Instalados recentemente",
     all_apps: "Todos os aplicativos",
     lock: "Bloquear",
     sleep: "Suspender",

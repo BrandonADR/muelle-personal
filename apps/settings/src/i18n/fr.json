@@ -464,5 +464,9 @@
   "notificationCenter": "Centre de notifications et calendrier",
   "notificationCenterHint": "Ouvre le panneau en verre unifié Notifications et Calendrier depuis la barre de menus.",
   "hiddenIconsPanel": "Panneau des applications en arrière-plan",
-  "hiddenIconsPanelHint": "Ouvre le panneau en verre de Muelle en cliquant sur la flèche des icônes cachées dans la barre de menus."
+  "hiddenIconsPanelHint": "Ouvre le panneau en verre de Muelle en cliquant sur la flèche des icônes cachées dans la barre de menus.",
+  "lowBatteryAlert": "Alertes de batterie faible",
+  "lowBatteryAlertHint": "Affiche une bannière flottante de style macOS à 20 %, 10 % et 5 % sur batterie.",
+  "shakeToLocate": "Secouer le pointeur pour le localiser",
+  "shakeToLocateHint": "Agrandit temporairement le curseur lorsque vous secouez rapidement la souris, comme sur macOS."
 }

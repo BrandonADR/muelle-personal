@@ -1372,6 +1372,20 @@ export function App() {
                     onChange={(hiddenIconsPanel) => update({ hiddenIconsPanel })}
                   />
                 </Row>
+                <Row icon={<SettingIcon name="indicators" />} label={t.lowBatteryAlert} hint={t.lowBatteryAlertHint}>
+                  <Toggle
+                    label={t.lowBatteryAlert}
+                    checked={config.lowBatteryAlert ?? true}
+                    onChange={(lowBatteryAlert) => update({ lowBatteryAlert })}
+                  />
+                </Row>
+                <Row icon={<SettingIcon name="magnification" />} label={t.shakeToLocate} hint={t.shakeToLocateHint}>
+                  <Toggle
+                    label={t.shakeToLocate}
+                    checked={config.shakeToLocate ?? true}
+                    onChange={(shakeToLocate) => update({ shakeToLocate })}
+                  />
+                </Row>
                 <Row icon={<SettingIcon name="language" />} label={t.language}>
                   <Select<Language>
                     label={t.language}

@@ -65,7 +65,7 @@ pub(super) fn spawn_start_reader(window: HWND, message: u32) -> (Sender<()>, Rec
             while incoming.try_recv().is_ok() {}
             let view = StartView {
                 pins: start_pins::pinned(),
-                recent: launchpad::recent_files(RECOMMENDED),
+                recent: launchpad::recently_installed_apps(RECOMMENDED),
             };
             if outgoing.send(view).is_err() {
                 break;
@@ -458,9 +458,8 @@ impl App {
             return Some(vec![Choice::AccountSettings, Choice::Lock, Choice::SignOut]);
         }
         let entry = launch.entry(slot)?;
-        // A recommended entry is Windows' shortcut to a file; the options are
-        // for the file itself.
-        if matches!(slot, Slot::Recommended(_)) {
+        // Recommended items are recently installed apps (or fallback file links).
+        if matches!(slot, Slot::Recommended(_)) && entry.kind != crate::search::Kind::App {
             let file = shell::file_behind(&entry.target);
             return Some(self.choices(file.as_deref().unwrap_or(&entry.target), "", false));
         }

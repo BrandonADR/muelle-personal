@@ -37,6 +37,7 @@ pub mod sample;
 pub mod screen;
 pub mod search_link;
 pub mod session;
+pub mod shake_cursor;
 pub mod start_pins;
 pub mod status;
 pub mod system;

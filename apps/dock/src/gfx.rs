@@ -1727,6 +1727,84 @@ impl Gfx {
         })
     }
 
+    /// Razor-sharp macOS-style arrow cursor (black fill + white outline + soft
+    /// drop shadow) rendered at high resolution for the Shake-to-Locate overlay.
+    /// Tip hotspot sits at `(side * 0.10, side * 0.08)`.
+    pub fn cursor_pointer_brush(&self, side: u32) -> Result<CompositionSurfaceBrush> {
+        let s = side.max(64);
+        let f = s as f32;
+        self.draw(s, s, |dc| {
+            let pts: [(f32, f32); 7] = [
+                (0.10, 0.08),
+                (0.10, 0.78),
+                (0.28, 0.62),
+                (0.41, 0.89),
+                (0.52, 0.84),
+                (0.39, 0.57),
+                (0.62, 0.57),
+            ];
+            // SAFETY: Standard Direct2D factory/geometry/brush calls on a live context.
+            unsafe {
+                let factory = dc.GetFactory()?;
+                let make_path = |ox: f32, oy: f32| -> Result<_> {
+                    let geo = factory.CreatePathGeometry()?;
+                    let sink = geo.Open()?;
+                    sink.BeginFigure(
+                        windows_numerics::Vector2 {
+                            X: pts[0].0 * f + ox,
+                            Y: pts[0].1 * f + oy,
+                        },
+                        D2D1_FIGURE_BEGIN_FILLED,
+                    );
+                    for &(px, py) in &pts[1..] {
+                        sink.AddLine(windows_numerics::Vector2 {
+                            X: px * f + ox,
+                            Y: py * f + oy,
+                        });
+                    }
+                    sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                    sink.Close()?;
+                    Ok(geo)
+                };
+
+                let shadow_geo = make_path(0.0, f * 0.028)?;
+                let shadow_brush = dc.CreateSolidColorBrush(
+                    &D2D1_COLOR_F {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.28,
+                    },
+                    None,
+                )?;
+                dc.FillGeometry(&shadow_geo, &shadow_brush, None);
+
+                let arrow_geo = make_path(0.0, 0.0)?;
+                let white = dc.CreateSolidColorBrush(
+                    &D2D1_COLOR_F {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: 1.0,
+                    },
+                    None,
+                )?;
+                let black = dc.CreateSolidColorBrush(
+                    &D2D1_COLOR_F {
+                        r: 0.04,
+                        g: 0.04,
+                        b: 0.05,
+                        a: 1.0,
+                    },
+                    None,
+                )?;
+                dc.DrawGeometry(&arrow_geo, &white, (f * 0.055).max(3.0), None);
+                dc.FillGeometry(&arrow_geo, &black, None);
+            }
+            Ok(())
+        })
+    }
+
     /// Battery outline filled to `percent`, matching Windows 11 status colors:
     /// green while charging, red when critically low (<= 6%), orange on energy
     /// saver, and the bar ink otherwise.

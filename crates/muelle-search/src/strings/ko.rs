@@ -37,7 +37,7 @@ pub const STRINGS: Strings = Strings {
     yesterday: "어제",
     search_apps: "앱 검색",
     pinned: "고정됨",
-    recommended: "추천",
+    recommended: "최근 설치됨",
     all_apps: "모든 앱",
     lock: "잠금",
     sleep: "절전",

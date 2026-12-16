@@ -464,5 +464,9 @@
   "notificationCenter": "Centro de notificaciones y calendario",
   "notificationCenterHint": "Abre el panel unificado de cristal con notificaciones y calendario desde el reloj o la campana de la barra superior.",
   "hiddenIconsPanel": "Panel de aplicaciones en segundo plano",
-  "hiddenIconsPanelHint": "Abre el panel flotante de cristal de Muelle al pulsar la flecha de iconos ocultos en la barra de menú. Desactívalo para usar el menú nativo de Windows."
+  "hiddenIconsPanelHint": "Abre el panel flotante de cristal de Muelle al pulsar la flecha de iconos ocultos en la barra de menú. Desactívalo para usar el menú nativo de Windows.",
+  "lowBatteryAlert": "Avisos de batería baja",
+  "lowBatteryAlertHint": "Muestra un banner flotante estilo macOS cuando la batería baja del 20 %, 10 % y 5 % sin cargador.",
+  "shakeToLocate": "Agitar el cursor para ubicarlo",
+  "shakeToLocateHint": "Agranda temporalmente el puntero al mover el mouse rápidamente de un lado a otro, como en macOS."
 }

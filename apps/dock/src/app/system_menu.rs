@@ -51,8 +51,11 @@ const FORCE_FRONT: u32 = 6;
 const FORCE: u32 = 7;
 const TASK_MANAGER: u32 = 8;
 const SLEEP: u32 = 9;
+const HIBERNATE: u32 = 14;
 const RESTART: u32 = 10;
+const UPDATE_AND_RESTART: u32 = 15;
 const SHUT_DOWN: u32 = 11;
+const UPDATE_AND_SHUT_DOWN: u32 = 16;
 const LOCK: u32 = 12;
 const SIGN_OUT: u32 = 13;
 /// In the second menu: the folder of recent files, then one row per app.
@@ -94,8 +97,11 @@ pub(crate) struct Request {
 /// Something that ends what the user is doing, or pauses it.
 enum Act {
     Sleep,
+    Hibernate,
     Restart,
+    UpdateAndRestart,
     ShutDown,
+    UpdateAndShutDown,
     Lock,
     SignOut,
     ForceQuit(String, PreparedEndTask),
@@ -106,9 +112,11 @@ impl Act {
     fn question(&self) -> Option<String> {
         let text = text();
         match self {
-            Self::Sleep | Self::Lock => None,
+            Self::Sleep | Self::Hibernate | Self::Lock => None,
             Self::Restart => Some(text.system_ask_restart.into()),
+            Self::UpdateAndRestart => Some(text.system_ask_update_and_restart.into()),
             Self::ShutDown => Some(text.system_ask_shut_down.into()),
+            Self::UpdateAndShutDown => Some(text.system_ask_update_and_shut_down.into()),
             Self::SignOut => Some(text.system_ask_sign_out.into()),
             Self::ForceQuit(name, _) => Some(text.system_ask_force_quit.replace("{app}", name)),
         }
@@ -117,8 +125,11 @@ impl Act {
     fn run(self) {
         let done = match self {
             Self::Sleep => session::sleep(),
+            Self::Hibernate => session::hibernate(),
             Self::Restart => session::restart(),
+            Self::UpdateAndRestart => session::update_and_restart(),
             Self::ShutDown => session::shut_down(),
+            Self::UpdateAndShutDown => session::update_and_shut_down(),
             Self::Lock => session::lock(),
             Self::SignOut => session::sign_out(),
             Self::ForceQuit(_, target) => {
@@ -227,7 +238,7 @@ fn label(name: &str) -> String {
     shorten(name, MENU_TITLE_CHARS).replace('&', "&&")
 }
 
-fn main_items(front: Option<&str>, user: &str) -> Vec<MenuItem> {
+fn main_items(front: Option<&str>, user: &str, power: session::PowerOptions) -> Vec<MenuItem> {
     let text = text();
     let mut items = vec![
         MenuItem::action(ABOUT, text.system_about),
@@ -250,8 +261,29 @@ fn main_items(front: Option<&str>, user: &str) -> Vec<MenuItem> {
         MenuItem::action(TASK_MANAGER, text.task_manager),
         MenuItem::Separator,
         MenuItem::action(SLEEP, text.system_sleep),
-        MenuItem::action(RESTART, text.system_restart),
-        MenuItem::action(SHUT_DOWN, text.system_shut_down),
+    ]);
+    if power.show_hibernate {
+        items.push(MenuItem::action(HIBERNATE, text.system_hibernate));
+    }
+    if power.show_update_and_restart {
+        items.push(MenuItem::action(
+            UPDATE_AND_RESTART,
+            text.system_update_and_restart,
+        ));
+    }
+    if power.show_restart {
+        items.push(MenuItem::action(RESTART, text.system_restart));
+    }
+    if power.show_update_and_shut_down {
+        items.push(MenuItem::action(
+            UPDATE_AND_SHUT_DOWN,
+            text.system_update_and_shut_down,
+        ));
+    }
+    if power.show_shut_down {
+        items.push(MenuItem::action(SHUT_DOWN, text.system_shut_down));
+    }
+    items.extend([
         MenuItem::Separator,
         MenuItem::action(LOCK, text.system_lock),
         MenuItem::action(
@@ -309,8 +341,9 @@ pub(crate) fn show(request: Request, owner: HWND) -> Option<Outside> {
         });
     let user = env::var("USERNAME").unwrap_or_default();
     let front_name = front_target.as_ref().map(|(name, _)| name.as_str());
+    let power = session::power_options();
     let open = |id: &str| Some(Outside::Open(id.to_owned()));
-    match below(&main_items(front_name, &user))? {
+    match below(&main_items(front_name, &user, power))? {
         ABOUT => return open("ms-settings:about"),
         WINDOWS_SETTINGS => return open("ms-settings:"),
         MUELLE_SETTINGS => {
@@ -371,8 +404,11 @@ pub(crate) fn show(request: Request, owner: HWND) -> Option<Outside> {
             Act::ForceQuit(name, target).perform();
         }
         SLEEP => Act::Sleep.perform(),
+        HIBERNATE => Act::Hibernate.perform(),
         RESTART => Act::Restart.perform(),
+        UPDATE_AND_RESTART => Act::UpdateAndRestart.perform(),
         SHUT_DOWN => Act::ShutDown.perform(),
+        UPDATE_AND_SHUT_DOWN => Act::UpdateAndShutDown.perform(),
         LOCK => Act::Lock.perform(),
         SIGN_OUT => Act::SignOut.perform(),
         _ => {}
@@ -484,16 +520,23 @@ mod tests {
     #[test]
     fn only_what_loses_work_asks_first() {
         assert!(Act::Sleep.question().is_none());
+        assert!(Act::Hibernate.question().is_none());
         assert!(Act::Lock.question().is_none());
-        for act in [Act::Restart, Act::ShutDown, Act::SignOut] {
+        for act in [
+            Act::Restart,
+            Act::UpdateAndRestart,
+            Act::ShutDown,
+            Act::UpdateAndShutDown,
+            Act::SignOut,
+        ] {
             assert!(act.question().is_some_and(|asked| !asked.is_empty()));
         }
     }
 
     #[test]
     fn the_menu_names_the_app_in_front_only_when_it_can_be_ended() {
-        let commands = |front| -> Vec<u32> {
-            main_items(front, "Ana")
+        let commands = |front, power| -> Vec<u32> {
+            main_items(front, "Ana", power)
                 .iter()
                 .filter_map(|item| match item {
                     MenuItem::Action { command, .. } => Some(*command),
@@ -501,12 +544,38 @@ mod tests {
                 })
                 .collect()
         };
-        assert!(commands(Some("Notes")).contains(&FORCE_FRONT));
-        let without = commands(None);
+        let normal = session::PowerOptions::default();
+        assert!(commands(Some("Notes"), normal).contains(&FORCE_FRONT));
+        let without = commands(None, normal);
         assert!(!without.contains(&FORCE_FRONT));
         for wanted in [FORCE, SLEEP, RESTART, SHUT_DOWN, LOCK, SIGN_OUT] {
             assert!(without.contains(&wanted));
         }
+        assert!(!without.contains(&UPDATE_AND_RESTART));
+        assert!(!without.contains(&UPDATE_AND_SHUT_DOWN));
+        assert!(!without.contains(&HIBERNATE));
+
+        // Optional Windows Update: offers both normal and "Update and ..." actions.
+        let optional = session::power_options_from_state(Some(0xF), false, true);
+        let opt_cmds = commands(None, optional);
+        for wanted in [
+            HIBERNATE,
+            UPDATE_AND_RESTART,
+            RESTART,
+            UPDATE_AND_SHUT_DOWN,
+            SHUT_DOWN,
+        ] {
+            assert!(opt_cmds.contains(&wanted));
+        }
+
+        // Mandatory Windows Update: hides plain Restart / Shut Down, matching Start Menu.
+        let mandatory = session::power_options_from_state(Some(0xA), false, false);
+        let mand_cmds = commands(None, mandatory);
+        assert!(mand_cmds.contains(&UPDATE_AND_RESTART));
+        assert!(mand_cmds.contains(&UPDATE_AND_SHUT_DOWN));
+        assert!(!mand_cmds.contains(&RESTART));
+        assert!(!mand_cmds.contains(&SHUT_DOWN));
+
         assert_eq!(label("A & B"), "A && B");
     }
 }

@@ -93,6 +93,12 @@ enum CalendarView {
 #[derive(Clone, Debug)]
 enum Action {
     ClearAllNotifs,
+    OpenNotif {
+        id: i64,
+        app_id: String,
+        app_name: String,
+        launch_uri: Option<String>,
+    },
     DismissNotif(i64),
     OpenNotifSettings,
     PrevPage,
@@ -970,6 +976,21 @@ impl NotificationCenter {
                     pal.sub_card_fill,
                     Some(pal.card_border),
                 )?;
+                // Register card click BEFORE the close button so `×` takes priority on hit-test.
+                self.hits.push((
+                    HitRect {
+                        x: px(nx),
+                        y: px(ny),
+                        w: px(nw),
+                        h: px(NOTIF_ITEM_H),
+                    },
+                    Action::OpenNotif {
+                        id: item.id,
+                        app_id: item.app_id.clone(),
+                        app_name: item.app_name.clone(),
+                        launch_uri: item.launch_uri.clone(),
+                    },
+                ));
                 // App name + relative time + close button.
                 add_text(
                     gfx,
@@ -1608,6 +1629,28 @@ impl NotificationCenter {
                 self.scroll = 0;
                 self.resize_if_visible();
                 self.render(gfx)?;
+            }
+            Action::OpenNotif {
+                id,
+                app_id,
+                app_name,
+                launch_uri,
+            } => {
+                self.dismissed.insert(id);
+                save_persisted_state(self.cleared_before_unix, &self.dismissed);
+                let visible_count = self.visible_notifs().len();
+                let max_scroll = visible_count.saturating_sub(MAX_VISIBLE_NOTIFS);
+                self.scroll = self.scroll.min(max_scroll);
+                self.hide();
+                let _ = std::thread::Builder::new()
+                    .name("muelle-notif-open".into())
+                    .spawn(move || {
+                        let _ = notifications::open_notification(
+                            &app_id,
+                            &app_name,
+                            launch_uri.as_deref(),
+                        );
+                    });
             }
             Action::DismissNotif(id) => {
                 self.dismissed.insert(id);

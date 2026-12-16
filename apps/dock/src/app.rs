@@ -103,8 +103,9 @@ use crate::{
 use menus::run_outside;
 
 pub use events::{
-    control_center_char, control_center_dismiss, control_center_escape, control_center_move,
-    control_center_press, control_center_refresh_async, control_center_release, drag_enter,
+    battery_alert_click, battery_alert_hover, battery_alert_leave, control_center_char,
+    control_center_dismiss, control_center_escape, control_center_move, control_center_press,
+    control_center_refresh_async, control_center_release, cursor_locate_tick, drag_enter,
     drag_leave, drag_over, drop_files, folder_stack_menu, folder_stack_moved, folder_stack_press,
     folder_stack_press_lost, folder_stack_release, folder_stack_scroll, folder_stack_tick,
     group_view_menu, group_view_moved, group_view_press, group_view_press_lost, group_view_release,
@@ -185,6 +186,8 @@ const OSD_VOLUME_KEY: u32 = WM_APP + 17;
 const OSD_BRIGHTNESS_CHANGED: u32 = WM_APP + 18;
 /// Default audio endpoint volume changed (catches HID/headset/external changes).
 const OSD_AUDIO_CHANGED: u32 = WM_APP + 19;
+/// Rapid horizontal mouse shake detected (see `App::sync_shake_cursor`).
+const CURSOR_SHAKE: u32 = WM_APP + 20;
 /// Shows the dock's window anyway if that word never comes.
 const DOCK_MOVED_LIMIT: std::time::Duration = std::time::Duration::from_millis(400);
 const TASKBAR_PREFS_CHANGED: u32 = WM_APP + 10;
@@ -967,6 +970,10 @@ pub(crate) struct App {
     control_center: Option<crate::control_center::ControlCenter>,
     notification_center: Option<crate::notification_center::NotificationCenter>,
     tray_panel: Option<crate::tray_panel::TrayPanel>,
+    battery_alert: Option<crate::battery_alert::BatteryAlert>,
+    battery_tracker: crate::battery_alert::LowBatteryTracker,
+    cursor_locate: Option<crate::cursor_locate::CursorLocate>,
+    shake_watch: Option<muelle_shell::shake_cursor::ShakeWatch>,
     /// The crab, while it is out (see `perform`).
     mascot: Option<mascot::Mascot>,
     companion: companion::State,

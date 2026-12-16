@@ -29,16 +29,17 @@ use crate::{edge_watch, folder_menu, multi_window_view::MultiWindowAction};
 
 use super::{
     APP_BADGES_CHANGED, APPBAR_CALLBACK, ASSETS_DELAY_MS, ASSETS_READY, ASSETS_TIMER, App,
-    BIN_CHANGED, BIN_DELAY_MS, BIN_STATE, BIN_TIMER, BREAK_TIMER, CONFIG_CHANGED, DOCK_MOVED,
-    DRAG_CANCELLED, DRAG_TIMER, DROP_RUN, EDGE_TIMER, FULLSCREEN_TIMER, HEALTH_CHECK, HIDE_TIMER,
-    HSHELL_FLASH, HSHELL_LANGUAGE, HSHELL_REDRAW, HSHELL_RUDEAPPACTIVATED, HSHELL_WINDOWACTIVATED,
-    HSHELL_WINDOWCREATED, HSHELL_WINDOWDESTROYED, LAST_FRONT, LEAVE_TIMER, MASCOT_TIMER,
-    MENU_BAR_START, OSD_AUDIO_CHANGED, OSD_BRIGHTNESS_CHANGED, OSD_VOLUME_KEY, Outside,
-    PBT_APMPOWERSTATUSCHANGE, PBT_APMRESUMEAUTOMATIC, PBT_POWERSETTINGCHANGE, PINS_CHANGED,
-    PINS_DELAY_MS, PINS_TIMER, PREVIEW_TIMER, REFRESH_DELAY_MS, REFRESH_TIMER, SHELL_HOOK,
-    SPI_SETWORKAREA, SPRING_TIMER, START_FROM_KEY, SWITCHER_TIMER, SYNC_DELAY_MS, SYNC_TIMER,
-    TASKBAR_CREATED, TASKBAR_DELAY_MS, TASKBAR_PREFS_CHANGED, TASKBAR_TAKEN, TASKBAR_TIMER,
-    TRIM_TIMER, UPDATE_TIMER, WELCOME_TIMER, WM_MOUSELEAVE, WM_POWERBROADCAST, app_busy,
+    BIN_CHANGED, BIN_DELAY_MS, BIN_STATE, BIN_TIMER, BREAK_TIMER, CONFIG_CHANGED, CURSOR_SHAKE,
+    DOCK_MOVED, DRAG_CANCELLED, DRAG_TIMER, DROP_RUN, EDGE_TIMER, FULLSCREEN_TIMER, HEALTH_CHECK,
+    HIDE_TIMER, HSHELL_FLASH, HSHELL_LANGUAGE, HSHELL_REDRAW, HSHELL_RUDEAPPACTIVATED,
+    HSHELL_WINDOWACTIVATED, HSHELL_WINDOWCREATED, HSHELL_WINDOWDESTROYED, LAST_FRONT, LEAVE_TIMER,
+    MASCOT_TIMER, MENU_BAR_START, OSD_AUDIO_CHANGED, OSD_BRIGHTNESS_CHANGED, OSD_VOLUME_KEY,
+    Outside, PBT_APMPOWERSTATUSCHANGE, PBT_APMRESUMEAUTOMATIC, PBT_POWERSETTINGCHANGE,
+    PINS_CHANGED, PINS_DELAY_MS, PINS_TIMER, PREVIEW_TIMER, REFRESH_DELAY_MS, REFRESH_TIMER,
+    SHELL_HOOK, SPI_SETWORKAREA, SPRING_TIMER, START_FROM_KEY, SWITCHER_TIMER, SYNC_DELAY_MS,
+    SYNC_TIMER, TASKBAR_CREATED, TASKBAR_DELAY_MS, TASKBAR_PREFS_CHANGED, TASKBAR_TAKEN,
+    TASKBAR_TIMER, TRIM_TIMER, UPDATE_TIMER, WELCOME_TIMER, WM_MOUSELEAVE, WM_POWERBROADCAST,
+    app_busy,
     feedback::query_bin_in_background,
     lifecycle::{is_tracked, main_window},
     with_app, with_app_then,
@@ -809,6 +810,7 @@ pub fn menu_bar_tick() {
             bar.tick(&app.gfx)?;
         }
         app.take_bar_cue();
+        let _ = app.check_low_battery();
         Ok(())
     });
 }
@@ -880,7 +882,13 @@ pub(super) unsafe extern "system" fn wndproc(
         }
         WM_MOUSEMOVE => with_app("movimiento del ratón", App::on_mouse_move),
         WM_MOUSELEAVE => with_app("salida del ratón", App::on_tracked_mouse_leave),
-        MENU_BAR_START => with_app("barra superior", App::start_menu_bar),
+        MENU_BAR_START => with_app("barra superior", |app| {
+            app.start_menu_bar()?;
+            let _ = app.check_low_battery();
+            app.sync_shake_cursor();
+            Ok(())
+        }),
+        CURSOR_SHAKE => with_app("agitar cursor", App::cursor_locate_shake),
         START_FROM_KEY => with_app_then("tecla Windows", |app| {
             Ok(Some(Outside::OpenStart(app.pointer_start_anchor())))
         }),
@@ -1162,6 +1170,7 @@ pub(super) unsafe extern "system" fn wndproc(
                 if let Some(bar) = &app.menubar {
                     bar.resume_local_music();
                 }
+                let _ = app.check_low_battery();
                 // Asleep was a pause; awake may be the first time today.
                 app.suspend_companion();
                 app.sync_companion();
@@ -1374,6 +1383,27 @@ pub fn tray_panel_ready() {
 
 pub fn tray_panel_menu_tick() {
     with_app("vigilar menú de iconos ocultos", App::tray_panel_menu_tick);
+}
+
+pub fn battery_alert_hover(x: f32, y: f32) {
+    with_app("hover alerta de batería", |app| {
+        app.battery_alert_hover(x, y)
+    });
+}
+
+pub fn battery_alert_leave() {
+    with_app("salir alerta de batería", App::battery_alert_leave);
+}
+
+pub fn battery_alert_click(x: f32, y: f32) {
+    with_app("clic alerta de batería", |app| {
+        app.battery_alert_click(x, y);
+        Ok(())
+    });
+}
+
+pub fn cursor_locate_tick() {
+    with_app("animación cursor", App::cursor_locate_tick);
 }
 
 #[cfg(test)]

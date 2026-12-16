@@ -367,6 +367,7 @@ impl App {
     /// along the dock. Only on the change itself, never at startup.
     pub(super) fn power_moment(&mut self) {
         self.refresh_companion_motion();
+        let _ = self.check_low_battery();
         let now = (
             muelle_shell::system::battery().map(|battery| battery.charging),
             muelle_shell::system::energy_saver_on(),
