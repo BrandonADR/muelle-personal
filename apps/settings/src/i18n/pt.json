@@ -468,5 +468,7 @@
   "lowBatteryAlert": "Alertas de bateria fraca",
   "lowBatteryAlertHint": "Mostra um banner flutuante estilo macOS quando a bateria cai para 20%, 10% e 5% fora da tomada.",
   "shakeToLocate": "Agitar o cursor para localizar",
-  "shakeToLocateHint": "Amplia temporariamente o ponteiro ao mover o mouse rapidamente de um lado para o outro, como no macOS."
+  "shakeToLocateHint": "Amplia temporariamente o ponteiro ao mover o mouse rapidamente de um lado para o outro, como no macOS.",
+  "shakeToLocateSensitivity": "Sensibilidade de agitação",
+  "shakeToLocateSensitivityHint": "Valores mais baixos exigem um movimento mais intenso; valores mais altos ativam com mais facilidade."
 }

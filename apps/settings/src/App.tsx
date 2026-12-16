@@ -24,6 +24,7 @@ import {
   DOCK_WINDOW_GAP,
   USAGE_SPACING,
   USAGE_INNER_SPACING,
+  SHAKE_SENSITIVITY,
   MAX_MAGNIFIED_SIZE,
   type IconProblem,
   type MenuBarIcon,
@@ -1386,6 +1387,19 @@ export function App() {
                     onChange={(shakeToLocate) => update({ shakeToLocate })}
                   />
                 </Row>
+                <SubRow
+                  label={t.shakeToLocateSensitivity}
+                  hint={t.shakeToLocateSensitivityHint}
+                  open={config.shakeToLocate ?? true}
+                >
+                  <Slider
+                    label={t.shakeToLocateSensitivity}
+                    value={config.shakeToLocateSensitivity ?? 5}
+                    min={SHAKE_SENSITIVITY.min}
+                    max={SHAKE_SENSITIVITY.max}
+                    onChange={(shakeToLocateSensitivity) => update({ shakeToLocateSensitivity })}
+                  />
+                </SubRow>
                 <Row icon={<SettingIcon name="language" />} label={t.language}>
                   <Select<Language>
                     label={t.language}

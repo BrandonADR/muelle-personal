@@ -468,5 +468,7 @@
   "lowBatteryAlert": "Avisos de batería baja",
   "lowBatteryAlertHint": "Muestra un banner flotante estilo macOS cuando la batería baja del 20 %, 10 % y 5 % sin cargador.",
   "shakeToLocate": "Agitar el cursor para ubicarlo",
-  "shakeToLocateHint": "Agranda temporalmente el puntero al mover el mouse rápidamente de un lado a otro, como en macOS."
+  "shakeToLocateHint": "Agranda temporalmente el puntero al mover el mouse rápidamente de un lado a otro, como en macOS.",
+  "shakeToLocateSensitivity": "Sensibilidad de agitación",
+  "shakeToLocateSensitivityHint": "Valores más bajos requieren agitar con más fuerza; valores más altos se activan con mayor facilidad."
 }

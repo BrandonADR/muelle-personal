@@ -468,5 +468,7 @@
   "lowBatteryAlert": "কম ব্যাটারি সতর্কতা",
   "lowBatteryAlertHint": "চার্জার ছাড়া ২০%, ১০% ও ৫% ব্যাটারিতে macOS-ধরনের ভাসমান ব্যানার দেখায়।",
   "shakeToLocate": "খুঁজে পেতে কার্সার নাড়ান",
-  "shakeToLocateHint": "macOS-এর মতো মাউস দ্রুত এপাশ-ওপাশ নাড়ালে কার্সার সাময়িকভাবে বড় হয়।"
+  "shakeToLocateHint": "macOS-এর মতো মাউস দ্রুত এপাশ-ওপাশ নাড়ালে কার্সার সাময়িকভাবে বড় হয়।",
+  "shakeToLocateSensitivity": "নাড়ানোর সংবেদনশীলতা",
+  "shakeToLocateSensitivityHint": "কম মানে বেশি জোরে নাড়াতে হবে; বেশি মানে সহজেই চালু হবে।"
 }

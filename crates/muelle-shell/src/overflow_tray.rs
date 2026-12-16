@@ -10,12 +10,20 @@
 //!   Automation (`NotifyItemIcon`), pairs icons with `HKCU\Control Panel\NotifyIconSettings`
 //!   cached snapshots / executable icons, and invokes `Invoke()` / `ShowContextMenu()`.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{COLORREF, CloseHandle, HANDLE, HWND, LPARAM, POINT, WPARAM};
+use windows::Win32::Foundation::{
+    COLORREF, CloseHandle, HANDLE, HWND, LPARAM, POINT, RECT, WPARAM,
+};
+use windows::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
+    DeleteDC, DeleteObject, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+    MonitorFromPoint, SelectObject,
+};
+use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
     CoUninitialize,
@@ -41,12 +49,12 @@ use windows::Win32::UI::Shell::{KF_FLAG_DEFAULT, SHGetKnownFolderPath};
 use windows::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, EnumChildWindows, FindWindowExW, FindWindowW,
     GUI_INMENUMODE, GUI_POPUPMENUMODE, GUITHREADINFO, GWL_EXSTYLE, GWL_STYLE, GetClassNameW,
-    GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetWindowLongPtrW,
+    GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetWindowLongPtrW, GetWindowRect,
     GetWindowThreadProcessId, HICON, IsWindow, IsWindowVisible, LWA_ALPHA, PostMessageW,
-    SMTO_ABORTIFHUNG, SW_HIDE, SendMessageTimeoutW, SetForegroundWindow,
-    SetLayeredWindowAttributes, SetWindowLongPtrW, ShowWindow, WM_CONTEXTMENU, WM_LBUTTONDBLCLK,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_USER, WS_CAPTION, WS_EX_LAYERED,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    SMTO_ABORTIFHUNG, SW_HIDE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SendMessageTimeoutW,
+    SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    WM_CONTEXTMENU, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_USER, WS_CAPTION, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{BOOL, GUID, Interface, PCWSTR, PWSTR, w};
 
@@ -387,6 +395,17 @@ impl Drop for RegKeyGuard {
     }
 }
 
+fn reg_value_size(key: HKEY, name: PCWSTR, kind: REG_ROUTINE_FLAGS) -> u32 {
+    let mut size = 0u32;
+    // SAFETY: Read-only size query via RegGetValueW with null output buffer.
+    let ok = unsafe {
+        RegGetValueW(key, None, name, kind, None, None, Some(&mut size))
+            .ok()
+            .is_ok()
+    };
+    if ok { size } else { 0 }
+}
+
 fn reg_bytes(key: HKEY, name: PCWSTR, kind: REG_ROUTINE_FLAGS, limit: usize) -> Option<Vec<u8>> {
     let mut size = 0u32;
     // SAFETY: Bounded two-step RegGetValueW query.
@@ -448,10 +467,56 @@ fn expand_known_folder(text: String) -> Option<PathBuf> {
     }
 }
 
+fn strip_bidi(text: &str) -> String {
+    text.chars()
+        .filter(|&c| {
+            !matches!(
+                c,
+                '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+            )
+        })
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+fn norm_alnum(text: &str) -> String {
+    text.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn meaningful_tokens(text: &str) -> Vec<String> {
+    const NOISE: &[&str] = &[
+        "app", "bin", "client", "desktop", "exe", "helper", "host", "launcher", "root", "service",
+        "systray", "tray", "updater", "win", "win32", "win64", "x64", "x86",
+    ];
+    let mut tokens = Vec::new();
+    for part in text.split(|c: char| !c.is_alphanumeric()) {
+        let lower = part.to_lowercase();
+        let trimmed = lower.trim_end_matches(|c: char| c.is_ascii_digit());
+        for candidate in [lower.as_str(), trimmed] {
+            if candidate.len() >= 3
+                && !NOISE.contains(&candidate)
+                && !tokens.iter().any(|t: &String| t == candidate)
+            {
+                tokens.push(candidate.to_owned());
+            }
+        }
+    }
+    tokens
+}
+
 struct Win11RegRecord {
+    subkey: String,
     tooltip: String,
+    tooltip_alnum: String,
     exe_path: Option<String>,
+    exe_exists: bool,
     exe_stem: Option<String>,
+    parent_name: Option<String>,
+    has_snapshot: bool,
     promoted: bool,
 }
 
@@ -493,6 +558,7 @@ fn read_win11_registry() -> Vec<Win11RegRecord> {
         {
             break;
         }
+        let subkey = String::from_utf16_lossy(&name[..len as usize]);
         let mut key = HKEY::default();
         if unsafe { RegOpenKeyExW(root.0, PCWSTR(name.as_ptr()), None, KEY_READ, &mut key) }
             .is_err()
@@ -501,25 +567,61 @@ fn read_win11_registry() -> Vec<Win11RegRecord> {
         }
         let key = RegKeyGuard(key);
         let promoted = reg_dword(key.0, w!("IsPromoted")).unwrap_or(0) != 0;
-        let tooltip = reg_string(key.0, w!("InitialTooltip")).unwrap_or_default();
+        let tooltip = reg_string(key.0, w!("InitialTooltip"))
+            .map(|s| strip_bidi(&s))
+            .unwrap_or_default();
+        let tooltip_alnum = norm_alnum(&tooltip);
         let exe_path = reg_string(key.0, w!("ExecutablePath"))
             .and_then(expand_known_folder)
             .map(|p| p.to_string_lossy().into_owned());
+        let exe_exists = exe_path.as_deref().is_some_and(|p| Path::new(p).exists());
         let exe_stem = exe_path
             .as_deref()
             .and_then(|p| Path::new(p).file_stem())
             .and_then(|s| s.to_str())
-            .map(|s| s.to_ascii_lowercase());
-        // Check if IconSnapshot exists only to prefer records that actually have icons.
-        let _has_snap = reg_bytes(key.0, w!("IconSnapshot"), RRF_RT_REG_BINARY, 16).is_some();
+            .map(str::to_lowercase);
+        let parent_name = exe_path
+            .as_deref()
+            .and_then(|p| Path::new(p).parent())
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            .map(str::to_lowercase);
+        let has_snapshot = reg_value_size(key.0, w!("IconSnapshot"), RRF_RT_REG_BINARY) > 8;
         out.push(Win11RegRecord {
+            subkey,
             tooltip,
+            tooltip_alnum,
             exe_path,
+            exe_exists,
             exe_stem,
+            parent_name,
+            has_snapshot,
             promoted,
         });
     }
     out
+}
+
+/// Decodes Windows 11's cached `IconSnapshot` PNG from `NotifyIconSettings\<subkey>`.
+fn read_win11_snapshot(subkey: &str) -> Option<IconImage> {
+    let full = format!("Control Panel\\NotifyIconSettings\\{subkey}");
+    let wide: Vec<u16> = full.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut key = HKEY::default();
+    // SAFETY: Read-only open of a specific NotifyIconSettings subkey.
+    unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(wide.as_ptr()),
+            None,
+            KEY_READ,
+            &mut key,
+        )
+        .ok()
+        .ok()?;
+    }
+    let key = RegKeyGuard(key);
+    let bytes = reg_bytes(key.0, w!("IconSnapshot"), RRF_RT_REG_BINARY, 512 * 1024)?;
+    crate::imagery::decode(&bytes, 48, 4096 * 4096)
 }
 
 /// Collects Windows 11 XAML Island child bridge HWNDs before the host window itself.
@@ -719,31 +821,413 @@ fn has_chevron_glyph(
     false
 }
 
-fn match_win11_exe(reg: &[Win11RegRecord], raw_name: &str) -> Option<String> {
-    let name_lower = raw_name.to_ascii_lowercase();
-    let matches_tooltip = |r: &Win11RegRecord| {
-        !r.tooltip.is_empty() && {
-            let tip = r.tooltip.to_ascii_lowercase();
-            tip.contains(&name_lower) || name_lower.contains(&tip)
-        }
-    };
-    let matches_stem = |r: &Win11RegRecord| {
-        r.exe_stem
-            .as_deref()
-            .is_some_and(|stem| stem.len() >= 3 && name_lower.contains(stem))
-    };
+fn score_win11_record(
+    record: &Win11RegRecord,
+    raw_lower: &str,
+    first_lower: &str,
+    raw_alnum: &str,
+    first_alnum: &str,
+) -> u32 {
+    let mut tier = 0u32;
 
-    reg.iter()
-        .filter(|r| !r.promoted)
-        .find(|r| matches_tooltip(r))
-        .or_else(|| reg.iter().filter(|r| !r.promoted).find(|r| matches_stem(r)))
-        .or_else(|| reg.iter().find(|r| matches_tooltip(r)))
-        .or_else(|| reg.iter().find(|r| matches_stem(r)))
-        .and_then(|r| r.exe_path.clone())
+    if !record.tooltip.is_empty() {
+        let tip = record.tooltip.to_lowercase();
+        let tip_first = tip.lines().next().unwrap_or(&tip).trim();
+        if tip == raw_lower || tip_first == first_lower {
+            tier = tier.max(50);
+        } else if tip.contains(first_lower) || raw_lower.contains(tip_first) {
+            tier = tier.max(40);
+        } else if !record.tooltip_alnum.is_empty()
+            && !first_alnum.is_empty()
+            && (record.tooltip_alnum.contains(first_alnum)
+                || raw_alnum.contains(&record.tooltip_alnum))
+        {
+            tier = tier.max(38);
+        }
+    }
+
+    if tier == 0
+        && let Some(stem) = record.exe_stem.as_deref()
+    {
+        let stem_alnum = norm_alnum(stem);
+        if !stem_alnum.is_empty()
+            && stem_alnum.len() >= 3
+            && (raw_alnum == stem_alnum
+                || first_alnum == stem_alnum
+                || raw_alnum.contains(&stem_alnum)
+                || stem_alnum.contains(first_alnum) && first_alnum.len() >= 4)
+        {
+            tier = tier.max(30);
+        } else if meaningful_tokens(stem)
+            .iter()
+            .any(|tok| raw_lower.contains(tok.as_str()) || raw_alnum.contains(tok.as_str()))
+        {
+            tier = tier.max(26);
+        }
+    }
+
+    if tier == 0
+        && let Some(parent) = record.parent_name.as_deref()
+    {
+        let parent_alnum = norm_alnum(parent);
+        if !first_alnum.is_empty() && first_alnum.len() >= 4 && parent_alnum.contains(first_alnum) {
+            tier = tier.max(22);
+        } else if meaningful_tokens(parent)
+            .iter()
+            .any(|tok| raw_lower.contains(tok.as_str()) || raw_alnum.contains(tok.as_str()))
+        {
+            tier = tier.max(18);
+        }
+    }
+
+    if tier == 0 {
+        return 0;
+    }
+
+    let bonus = u32::from(!record.promoted) * 4
+        + u32::from(record.exe_exists) * 2
+        + u32::from(record.has_snapshot);
+    tier + bonus
 }
 
-fn extract_win11_apps(elements: &[IUIAutomationElement]) -> Vec<TrayApp> {
+fn match_win11_record<'a>(
+    reg: &'a [Win11RegRecord],
+    raw_name: &str,
+    display_names: &mut Option<Vec<Option<String>>>,
+) -> Option<&'a Win11RegRecord> {
+    let cleaned = strip_bidi(raw_name);
+    let raw_lower = cleaned.to_lowercase();
+    let first_lower = raw_lower.lines().next().unwrap_or(&raw_lower).trim();
+    let raw_alnum = norm_alnum(&raw_lower);
+    let first_alnum = norm_alnum(first_lower);
+
+    let best = reg
+        .iter()
+        .filter_map(|r| {
+            let score = score_win11_record(r, &raw_lower, first_lower, &raw_alnum, &first_alnum);
+            (score > 0).then_some((score, r))
+        })
+        .max_by_key(|&(score, _)| score)
+        .map(|(_, r)| r);
+    if best.is_some() {
+        return best;
+    }
+
+    // Slow fallback (only when tooltip/exe/folder didn't match): inspect file
+    // version descriptions for live executables (e.g. olk.exe -> Outlook,
+    // SecurityHealthSystray.exe -> Windows Security, devenv.exe -> Visual Studio).
+    let names = display_names.get_or_insert_with(|| {
+        reg.iter()
+            .map(|r| {
+                r.exe_exists
+                    .then(|| r.exe_path.as_deref().map(crate::names::display_name))
+                    .flatten()
+                    .filter(|n| !n.is_empty())
+            })
+            .collect()
+    });
+    reg.iter()
+        .zip(names.iter())
+        .filter_map(|(r, dn)| {
+            let dn = dn.as_deref()?;
+            let dn_lower = dn.to_lowercase();
+            let dn_alnum = norm_alnum(&dn_lower);
+            let matched = dn_lower.contains(first_lower)
+                || raw_lower.contains(&dn_lower)
+                || (!dn_alnum.is_empty()
+                    && !first_alnum.is_empty()
+                    && (dn_alnum.contains(&first_alnum) || raw_alnum.contains(&dn_alnum)))
+                || meaningful_tokens(&dn_lower)
+                    .iter()
+                    .any(|tok| raw_lower.contains(tok.as_str()));
+            if !matched {
+                return None;
+            }
+            let bonus = u32::from(!r.promoted) * 4
+                + u32::from(r.exe_exists) * 2
+                + u32::from(r.has_snapshot);
+            Some((10 + bonus, r))
+        })
+        .max_by_key(|&(score, _)| score)
+        .map(|(_, r)| r)
+}
+
+/// Snapshot of Windows 11's live `TopLevelWindowForOverflowXamlIsland` bitmap
+/// captured via `PrintWindow(PW_RENDERFULLCONTENT)` so dynamic tray icons
+/// (e.g. OpenVPN connected/disconnected, OBS recording, Discord badges) show
+/// their real-time state instead of static registry snapshots.
+struct OverflowCapture {
+    origin_x: i32,
+    origin_y: i32,
+    width: u32,
+    height: u32,
+    bgra: Vec<u8>,
+}
+
+const PW_RENDERFULLCONTENT: u32 = 2;
+
+fn capture_overflow_bitmap(overflow: HWND) -> Option<OverflowCapture> {
+    let mut rect = RECT::default();
+    // SAFETY: Queries window rect and captures rendered XAML island into a 32bpp DIB.
+    unsafe {
+        GetWindowRect(overflow, &mut rect).ok()?;
+        let w = rect.right - rect.left;
+        let h = rect.bottom - rect.top;
+        if !(16..=2048).contains(&w) || !(16..=2048).contains(&h) {
+            return None;
+        }
+        let dc = CreateCompatibleDC(None);
+        if dc.is_invalid() {
+            return None;
+        }
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits: *mut c_void = std::ptr::null_mut();
+        let Ok(hbmp) = CreateDIBSection(Some(dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) else {
+            let _ = DeleteDC(dc);
+            return None;
+        };
+        if bits.is_null() {
+            let _ = DeleteObject(hbmp.into());
+            let _ = DeleteDC(dc);
+            return None;
+        }
+        let prev = SelectObject(dc, hbmp.into());
+        let ok = PrintWindow(overflow, dc, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT)).as_bool();
+        let byte_len = (w as usize) * (h as usize) * 4;
+        let bgra = if ok {
+            std::slice::from_raw_parts(bits.cast::<u8>(), byte_len).to_vec()
+        } else {
+            Vec::new()
+        };
+        let _ = SelectObject(dc, prev);
+        let _ = DeleteObject(hbmp.into());
+        let _ = DeleteDC(dc);
+        if bgra.is_empty() {
+            return None;
+        }
+        // Reject completely blank/all-zero captures.
+        if bgra
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|px| px[0] == 0 && px[1] == 0 && px[2] == 0)
+        {
+            return None;
+        }
+        Some(OverflowCapture {
+            origin_x: rect.left,
+            origin_y: rect.top,
+            width: w as u32,
+            height: h as u32,
+            bgra,
+        })
+    }
+}
+
+/// Removes the uniform Windows 11 overflow flyout background from a captured
+/// `NotifyItemIcon` tile using border flood-fill (so interior icon pixels of
+/// similar color are never punched out) and centers the tight icon in a square.
+fn isolate_live_tile_icon(width: u32, height: u32, mut tile: Vec<u8>) -> Option<IconImage> {
+    let w = width as usize;
+    let h = height as usize;
+    if w < 12 || h < 12 || tile.len() != w * h * 4 {
+        return None;
+    }
+
+    // Sample the 4 corners (median per channel) to determine the flyout background
+    // color robustly even if a single corner touches a border or highlight.
+    let sample = |x: usize, y: usize| -> [u8; 3] {
+        let o = (y * w + x) * 4;
+        [tile[o], tile[o + 1], tile[o + 2]]
+    };
+    let corners = [
+        sample(0, 0),
+        sample(w - 1, 0),
+        sample(0, h - 1),
+        sample(w - 1, h - 1),
+    ];
+    let median_ch = |ch: usize| -> u8 {
+        let mut v = [
+            corners[0][ch],
+            corners[1][ch],
+            corners[2][ch],
+            corners[3][ch],
+        ];
+        v.sort_unstable();
+        ((u16::from(v[1]) + u16::from(v[2])) / 2) as u8
+    };
+    let bg = [median_ch(0), median_ch(1), median_ch(2)];
+
+    let color_dist = |px: &[u8]| -> u8 {
+        px[0]
+            .abs_diff(bg[0])
+            .max(px[1].abs_diff(bg[1]))
+            .max(px[2].abs_diff(bg[2]))
+    };
+
+    // Border flood-fill (BFS) marks only exterior background pixels reachable from edges.
+    const BG_TOL: u8 = 18;
+    const EDGE_TOL: u8 = 42;
+    let mut visited = vec![false; w * h];
+    let mut queue = VecDeque::new();
+    let enqueue =
+        |x: usize, y: usize, visited: &mut [bool], queue: &mut VecDeque<(usize, usize)>| {
+            let idx = y * w + x;
+            if !visited[idx] {
+                let o = idx * 4;
+                if color_dist(&tile[o..o + 4]) <= BG_TOL {
+                    visited[idx] = true;
+                    queue.push_back((x, y));
+                }
+            }
+        };
+    for x in 0..w {
+        enqueue(x, 0, &mut visited, &mut queue);
+        enqueue(x, h - 1, &mut visited, &mut queue);
+    }
+    for y in 0..h {
+        enqueue(0, y, &mut visited, &mut queue);
+        enqueue(w - 1, y, &mut visited, &mut queue);
+    }
+    while let Some((x, y)) = queue.pop_front() {
+        if x > 0 {
+            enqueue(x - 1, y, &mut visited, &mut queue);
+        }
+        if x + 1 < w {
+            enqueue(x + 1, y, &mut visited, &mut queue);
+        }
+        if y > 0 {
+            enqueue(x, y - 1, &mut visited, &mut queue);
+        }
+        if y + 1 < h {
+            enqueue(x, y + 1, &mut visited, &mut queue);
+        }
+    }
+
+    let mut min_x = w;
+    let mut min_y = h;
+    let mut max_x = 0usize;
+    let mut max_y = 0usize;
+    let mut opaque_count = 0usize;
+
+    for y in 0..h {
+        for x in 0..w {
+            let idx = y * w + x;
+            let o = idx * 4;
+            if visited[idx] {
+                tile[o..o + 4].copy_from_slice(&[0, 0, 0, 0]);
+                continue;
+            }
+            let touches_bg = (x > 0 && visited[idx - 1])
+                || (x + 1 < w && visited[idx + 1])
+                || (y > 0 && visited[idx - w])
+                || (y + 1 < h && visited[idx + w]);
+            let dist = color_dist(&tile[o..o + 4]);
+            let alpha = if touches_bg && dist < EDGE_TOL {
+                let frac = f32::from(dist.saturating_sub(BG_TOL)) / f32::from(EDGE_TOL - BG_TOL);
+                (frac.clamp(0.0, 1.0) * 255.0).round() as u8
+            } else {
+                255
+            };
+            if alpha == 0 {
+                tile[o..o + 4].copy_from_slice(&[0, 0, 0, 0]);
+            } else {
+                // Premultiply RGB by alpha for DirectComposition.
+                let a = u16::from(alpha);
+                tile[o] = ((u16::from(tile[o]) * a + 127) / 255) as u8;
+                tile[o + 1] = ((u16::from(tile[o + 1]) * a + 127) / 255) as u8;
+                tile[o + 2] = ((u16::from(tile[o + 2]) * a + 127) / 255) as u8;
+                tile[o + 3] = alpha;
+                if alpha > 24 {
+                    min_x = min_x.min(x);
+                    min_y = min_y.min(y);
+                    max_x = max_x.max(x);
+                    max_y = max_y.max(y);
+                    opaque_count += 1;
+                }
+            }
+        }
+    }
+
+    // Require a meaningful icon foreground (at least 16 pixels) and reject a
+    // full-tile rectangle where the background failed to separate.
+    if opaque_count < 16 || min_x > max_x || min_y > max_y {
+        return None;
+    }
+    let crop_w = max_x - min_x + 1;
+    let crop_h = max_y - min_y + 1;
+    if crop_w >= w && crop_h >= h {
+        return None;
+    }
+    let side = crop_w.max(crop_h);
+    let pad_x = (side - crop_w) / 2;
+    let pad_y = (side - crop_h) / 2;
+    let mut out = vec![0u8; side * side * 4];
+    for row in 0..crop_h {
+        let src_start = ((min_y + row) * w + min_x) * 4;
+        let dst_start = ((pad_y + row) * side + pad_x) * 4;
+        out[dst_start..dst_start + crop_w * 4]
+            .copy_from_slice(&tile[src_start..src_start + crop_w * 4]);
+    }
+    Some(IconImage {
+        width: side as u32,
+        height: side as u32,
+        bgra: out,
+    })
+}
+
+fn crop_live_icon(capture: &OverflowCapture, el: &IUIAutomationElement) -> Option<IconImage> {
+    // SAFETY: Read-only UIA bounding rect query on a live element.
+    let rect = unsafe { el.CurrentBoundingRectangle() }.ok()?;
+    let raw_x0 = (rect.left - capture.origin_x).clamp(0, capture.width as i32) as usize;
+    let raw_y0 = (rect.top - capture.origin_y).clamp(0, capture.height as i32) as usize;
+    let raw_x1 = (rect.right - capture.origin_x).clamp(0, capture.width as i32) as usize;
+    let raw_y1 = (rect.bottom - capture.origin_y).clamp(0, capture.height as i32) as usize;
+    let raw_w = raw_x1.saturating_sub(raw_x0);
+    let raw_h = raw_y1.saturating_sub(raw_y0);
+    if raw_w < 16 || raw_h < 16 {
+        return None;
+    }
+    // Inset by ~12% on each side so the crop stays strictly inside the tile's
+    // background and never picks up flyout borders or adjacent tiles.
+    let inset_x = (raw_w / 8).min(6);
+    let inset_y = (raw_h / 8).min(6);
+    let x0 = raw_x0 + inset_x;
+    let y0 = raw_y0 + inset_y;
+    let x1 = raw_x1 - inset_x;
+    let y1 = raw_y1 - inset_y;
+    let tw = x1.saturating_sub(x0);
+    let th = y1.saturating_sub(y0);
+    if tw < 12 || th < 12 {
+        return None;
+    }
+    let cap_w = capture.width as usize;
+    let mut tile = vec![0u8; tw * th * 4];
+    for row in 0..th {
+        let src = ((y0 + row) * cap_w + x0) * 4;
+        let dst = row * tw * 4;
+        tile[dst..dst + tw * 4].copy_from_slice(&capture.bgra[src..src + tw * 4]);
+    }
+    isolate_live_tile_icon(tw as u32, th as u32, tile)
+}
+
+fn extract_win11_apps(
+    elements: &[IUIAutomationElement],
+    live_capture: Option<&OverflowCapture>,
+) -> Vec<TrayApp> {
     let reg = read_win11_registry();
+    let mut display_names: Option<Vec<Option<String>>> = None;
     let mut apps = Vec::with_capacity(elements.len());
     let mut seen = HashSet::new();
     for el in elements {
@@ -761,10 +1245,24 @@ fn extract_win11_apps(elements: &[IUIAutomationElement]) -> Vec<TrayApp> {
             if raw_name.is_empty() || !seen.insert(raw_name.clone()) {
                 continue;
             }
-            let matched_exe = match_win11_exe(&reg, &raw_name);
-            let icon = matched_exe
-                .as_deref()
-                .and_then(|p| crate::icons::load_icon(p, 48).ok());
+            let matched = match_win11_record(&reg, &raw_name, &mut display_names);
+            let matched_exe = matched.and_then(|r| r.exe_path.clone());
+            // Prefer the live rendered icon from Explorer's overflow XAML island
+            // so dynamic tray icons (e.g. OpenVPN connected/disconnected, OBS,
+            // Discord) reflect their real-time state; fall back to Windows 11's
+            // cached IconSnapshot PNG and then to the executable's embedded icon.
+            let icon = live_capture
+                .and_then(|cap| crop_live_icon(cap, el))
+                .or_else(|| {
+                    matched
+                        .filter(|r| r.has_snapshot)
+                        .and_then(|r| read_win11_snapshot(&r.subkey))
+                })
+                .or_else(|| {
+                    matched_exe
+                        .as_deref()
+                        .and_then(|p| crate::icons::load_icon(p, 48).ok())
+                });
             apps.push(TrayApp {
                 name: raw_name
                     .lines()
@@ -796,54 +1294,76 @@ fn list_win11_overflow() -> Vec<TrayApp> {
             let _ = automation.SetTransactionTimeout(700);
             let _ = automation.SetAutoSetFocus(false);
 
-            if let Ok(overflow) = FindWindowW(w!("TopLevelWindowForOverflowXamlIsland"), None) {
+            let existing = FindWindowW(w!("TopLevelWindowForOverflowXamlIsland"), None).ok();
+            // If Explorer's overflow window is already visible, capture directly.
+            if let Some(overflow) = existing
+                && IsWindowVisible(overflow).as_bool()
+            {
                 let elements = query_win11_overflow_elements(&automation, overflow);
-                let apps = extract_win11_apps(&elements);
+                let capture = capture_overflow_bitmap(overflow);
+                let apps = extract_win11_apps(&elements, capture.as_ref());
                 if !apps.is_empty() {
                     return Some(apps);
                 }
             }
 
-            // Cold-start path: on Windows 11, `TopLevelWindowForOverflowXamlIsland`
-            // does not materialize its XAML icon tree until the overflow chevron is
-            // opened once. Prime it invisibly with alpha=0, read the icons, then hide it.
-            let existing = FindWindowW(w!("TopLevelWindowForOverflowXamlIsland"), None).ok();
+            // Prime Explorer's overflow XAML island invisibly (alpha=0) so it
+            // materializes live `NotifyItemIcon` buttons and renders their
+            // real-time dynamic icons, capture them via PrintWindow, then close.
             let mut veil = existing.map(OverflowVeil::apply);
-            if !invoke_win11_chevron(&automation) {
-                return None;
-            }
-            let deadline = Instant::now() + Duration::from_millis(260);
             let mut apps = Vec::new();
             let mut overflow_hwnd = existing;
-            while Instant::now() < deadline {
-                if overflow_hwnd.is_none()
-                    && let Ok(h) = FindWindowW(w!("TopLevelWindowForOverflowXamlIsland"), None)
-                {
-                    veil = Some(OverflowVeil::apply(h));
-                    overflow_hwnd = Some(h);
-                }
-                if let Some(h) = overflow_hwnd {
-                    let elements = query_win11_overflow_elements(&automation, h);
-                    apps = extract_win11_apps(&elements);
-                    if !apps.is_empty() {
-                        break;
+            if invoke_win11_chevron(&automation) {
+                let deadline = Instant::now() + Duration::from_millis(420);
+                while Instant::now() < deadline {
+                    if overflow_hwnd.is_none()
+                        && let Ok(h) = FindWindowW(w!("TopLevelWindowForOverflowXamlIsland"), None)
+                    {
+                        veil = Some(OverflowVeil::apply(h));
+                        overflow_hwnd = Some(h);
                     }
+                    if let Some(h) = overflow_hwnd
+                        && IsWindowVisible(h).as_bool()
+                    {
+                        let elements = query_win11_overflow_elements(&automation, h);
+                        if !elements.is_empty() {
+                            // Wait for Windows 11's XAML slide-up entrance animation
+                            // to settle so `PrintWindow` aligns 1:1 with UIA rects.
+                            std::thread::sleep(Duration::from_millis(180));
+                            let capture = capture_overflow_bitmap(h);
+                            apps = extract_win11_apps(&elements, capture.as_ref());
+                            if !apps.is_empty() {
+                                break;
+                            }
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
                 }
-                std::thread::sleep(Duration::from_millis(25));
-            }
-            // Close the invisibly primed overflow cleanly so Explorer's chevron
-            // toggle state stays synchronized, then remove the alpha=0 veil.
-            if let Some(h) = overflow_hwnd
-                && IsWindowVisible(h).as_bool()
-            {
-                let _ = invoke_win11_chevron(&automation);
-                std::thread::sleep(Duration::from_millis(30));
-                if IsWindowVisible(h).as_bool() {
-                    let _ = ShowWindow(h, SW_HIDE);
+                if let Some(h) = overflow_hwnd
+                    && IsWindowVisible(h).as_bool()
+                {
+                    let _ = invoke_win11_chevron(&automation);
+                    std::thread::sleep(Duration::from_millis(30));
+                    if IsWindowVisible(h).as_bool() {
+                        let _ = ShowWindow(h, SW_HIDE);
+                    }
                 }
             }
             drop(veil);
-            (!apps.is_empty()).then_some(apps)
+            if !apps.is_empty() {
+                return Some(apps);
+            }
+
+            // Fallback: if chevron couldn't be invoked but the hidden overflow
+            // window still has UIA elements, extract using registry/exe icons.
+            if let Some(overflow) = overflow_hwnd {
+                let elements = query_win11_overflow_elements(&automation, overflow);
+                let fallback = extract_win11_apps(&elements, None);
+                if !fallback.is_empty() {
+                    return Some(fallback);
+                }
+            }
+            None
         }
     })();
     if com_ok {
@@ -963,6 +1483,178 @@ pub fn is_popup_menu_open(target: &TrayTarget) -> bool {
     false
 }
 
+struct WindowPosGuard {
+    hwnd: HWND,
+    orig: RECT,
+    moved: bool,
+}
+
+impl Drop for WindowPosGuard {
+    fn drop(&mut self) {
+        if self.moved {
+            // SAFETY: Restores Explorer's overflow window to its original position.
+            unsafe {
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    None,
+                    self.orig.left,
+                    self.orig.top,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+        }
+    }
+}
+
+/// Temporarily moves Windows 11's veiled overflow XAML window so the target
+/// `NotifyItemIcon` sits directly under `click_pt`. That way `ShowContextMenu()`
+/// sends `click_pt` (instead of the hidden taskbar's bottom-left coordinates)
+/// to `NOTIFYICON_VERSION_4` tray apps.
+unsafe fn align_overflow_to_cursor(
+    overflow: HWND,
+    el: &IUIAutomationElement,
+    click_pt: POINT,
+) -> WindowPosGuard {
+    let mut orig = RECT::default();
+    if unsafe { GetWindowRect(overflow, &mut orig) }.is_err() {
+        return WindowPosGuard {
+            hwnd: overflow,
+            orig,
+            moved: false,
+        };
+    }
+    let (target_x, target_y) = match unsafe { el.CurrentBoundingRectangle() } {
+        Ok(el_rect) if el_rect.right > el_rect.left && el_rect.bottom > el_rect.top => {
+            let el_cx = (el_rect.left + el_rect.right) / 2;
+            let el_cy = (el_rect.top + el_rect.bottom) / 2;
+            (
+                orig.left + (click_pt.x - el_cx),
+                orig.top + (click_pt.y - el_cy),
+            )
+        }
+        _ => {
+            let win_w = (orig.right - orig.left).max(1);
+            let win_h = (orig.bottom - orig.top).max(1);
+            (click_pt.x - win_w / 2, click_pt.y - win_h / 2)
+        }
+    };
+    let moved = unsafe {
+        SetWindowPos(
+            overflow,
+            None,
+            target_x,
+            target_y,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+        .is_ok()
+    };
+    WindowPosGuard {
+        hwnd: overflow,
+        orig,
+        moved,
+    }
+}
+
+/// Safety net for Windows 11 apps that still open their context menu at
+/// `(0, bottom)` or the hidden taskbar corner even after `overflow` is aligned.
+fn reposition_stray_popup_menu(click_pt: POINT) {
+    let deadline = Instant::now() + Duration::from_millis(180);
+    while Instant::now() < deadline {
+        // SAFETY: Read-only window queries and bounded repositioning of stray popup menus.
+        let found = unsafe {
+            let mut candidate: Option<HWND> = None;
+            if let Ok(menu) = FindWindowW(w!("#32768"), None)
+                && IsWindowVisible(menu).as_bool()
+            {
+                candidate = Some(menu);
+            } else {
+                let fg = GetForegroundWindow();
+                if !fg.is_invalid() && IsWindowVisible(fg).as_bool() {
+                    let mut fg_pid = 0u32;
+                    GetWindowThreadProcessId(fg, Some(&mut fg_pid));
+                    if fg_pid != 0 && fg_pid != GetCurrentProcessId() {
+                        let style = GetWindowLongPtrW(fg, GWL_STYLE) as u32;
+                        let ex = GetWindowLongPtrW(fg, GWL_EXSTYLE) as u32;
+                        let looks_popup = (style & WS_CAPTION.0) == 0
+                            && ((style & WS_POPUP.0) != 0
+                                || (ex & (WS_EX_TOPMOST.0 | WS_EX_TOOLWINDOW.0)) != 0);
+                        if looks_popup {
+                            candidate = Some(fg);
+                        }
+                    }
+                }
+            }
+            candidate
+        };
+
+        if let Some(popup) = found {
+            let mut rect = RECT::default();
+            // SAFETY: Reads popup rect and clamps repositioned coordinates to the monitor work area.
+            if unsafe { GetWindowRect(popup, &mut rect) }.is_ok() {
+                let w = rect.right - rect.left;
+                let h = rect.bottom - rect.top;
+                if (40..=520).contains(&w) && (24..=720).contains(&h) {
+                    let dist_x = if click_pt.x < rect.left {
+                        rect.left - click_pt.x
+                    } else if click_pt.x > rect.right {
+                        click_pt.x - rect.right
+                    } else {
+                        0
+                    };
+                    let dist_y = if click_pt.y < rect.top {
+                        rect.top - click_pt.y
+                    } else if click_pt.y > rect.bottom {
+                        click_pt.y - rect.bottom
+                    } else {
+                        0
+                    };
+                    if dist_x > 160 || dist_y > 160 {
+                        let monitor =
+                            unsafe { MonitorFromPoint(click_pt, MONITOR_DEFAULTTONEAREST) };
+                        let mut info = MONITORINFO {
+                            cbSize: size_of::<MONITORINFO>() as u32,
+                            ..Default::default()
+                        };
+                        let work = if unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
+                            info.rcWork
+                        } else {
+                            RECT {
+                                left: 0,
+                                top: 0,
+                                right: click_pt.x + w,
+                                bottom: click_pt.y + h,
+                            }
+                        };
+                        let nx = click_pt.x.clamp(work.left, (work.right - w).max(work.left));
+                        let ny = if click_pt.y + h <= work.bottom {
+                            click_pt.y.max(work.top)
+                        } else {
+                            (click_pt.y - h).clamp(work.top, (work.bottom - h).max(work.top))
+                        };
+                        unsafe {
+                            let _ = SetWindowPos(
+                                popup,
+                                None,
+                                nx,
+                                ny,
+                                0,
+                                0,
+                                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                            );
+                        }
+                    }
+                    return;
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// Dispatches a left-click, double-click, or right-click to a hidden tray icon.
 pub fn invoke_icon(target: &TrayTarget, click: TrayClick) {
     match target {
@@ -1009,6 +1701,11 @@ pub fn invoke_icon(target: &TrayTarget, click: TrayClick) {
             }
         }
         TrayTarget::Win11 { name, exe_path } => {
+            let mut click_pt = POINT::default();
+            // SAFETY: Captures cursor coordinates at the exact moment of the user's click.
+            unsafe {
+                let _ = GetCursorPos(&mut click_pt);
+            }
             let name = name.clone();
             let exe_path = exe_path.clone();
             let _ = std::thread::Builder::new()
@@ -1030,7 +1727,9 @@ pub fn invoke_icon(target: &TrayTarget, click: TrayClick) {
                             let _ = automation.SetTransactionTimeout(700);
                             let _ = automation.SetAutoSetFocus(false);
                             let first_line = name.lines().next().unwrap_or(&name).trim();
-                            let try_dispatch = |elements: &[IUIAutomationElement]| -> bool {
+                            let try_dispatch = |elements: &[IUIAutomationElement],
+                                                already_veiled: bool|
+                             -> bool {
                                 let target_el = elements
                                     .iter()
                                     .find(|el| {
@@ -1054,8 +1753,16 @@ pub fn invoke_icon(target: &TrayTarget, click: TrayClick) {
                                 };
                                 let _ = AllowSetForegroundWindow(ASFW_ANY);
                                 if click == TrayClick::Right {
-                                    el.cast::<IUIAutomationElement3>()
-                                        .is_ok_and(|el3| el3.ShowContextMenu().is_ok())
+                                    let _veil =
+                                        (!already_veiled).then(|| OverflowVeil::apply(overflow));
+                                    let _pos = align_overflow_to_cursor(overflow, el, click_pt);
+                                    let ok = el
+                                        .cast::<IUIAutomationElement3>()
+                                        .is_ok_and(|el3| el3.ShowContextMenu().is_ok());
+                                    if ok {
+                                        std::thread::sleep(Duration::from_millis(45));
+                                    }
+                                    ok
                                 } else {
                                     el.GetCurrentPatternAs::<IUIAutomationInvokePattern>(
                                         UIA_InvokePatternId,
@@ -1065,7 +1772,7 @@ pub fn invoke_icon(target: &TrayTarget, click: TrayClick) {
                             };
 
                             let elements = query_win11_overflow_elements(&automation, overflow);
-                            handled = try_dispatch(&elements);
+                            handled = try_dispatch(&elements, false);
 
                             // If Windows 11 refused Invoke/ShowContextMenu while the XAML island
                             // was hidden/collapsed, prime it invisibly and retry once.
@@ -1075,7 +1782,7 @@ pub fn invoke_icon(target: &TrayTarget, click: TrayClick) {
                                     std::thread::sleep(Duration::from_millis(60));
                                     let fresh =
                                         query_win11_overflow_elements(&automation, overflow);
-                                    handled = try_dispatch(&fresh);
+                                    handled = try_dispatch(&fresh, true);
                                     if IsWindowVisible(overflow).as_bool() {
                                         let _ = invoke_win11_chevron(&automation);
                                         std::thread::sleep(Duration::from_millis(30));
@@ -1093,6 +1800,9 @@ pub fn invoke_icon(target: &TrayTarget, click: TrayClick) {
                             CoUninitialize();
                         }
                     }
+                    if handled && click == TrayClick::Right {
+                        reposition_stray_popup_menu(click_pt);
+                    }
                     if !handled
                         && click != TrayClick::Right
                         && let Some(path) = exe_path.as_deref()
@@ -1101,5 +1811,116 @@ pub fn invoke_icon(target: &TrayTarget, click: TrayClick) {
                     }
                 });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(
+        subkey: &str,
+        tooltip: &str,
+        exe_path: &str,
+        exe_exists: bool,
+        has_snapshot: bool,
+        promoted: bool,
+    ) -> Win11RegRecord {
+        let exe_stem = Path::new(exe_path)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(str::to_lowercase);
+        let parent_name = Path::new(exe_path)
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            .map(str::to_lowercase);
+        let tooltip = strip_bidi(tooltip);
+        let tooltip_alnum = norm_alnum(&tooltip);
+        Win11RegRecord {
+            subkey: subkey.to_owned(),
+            tooltip,
+            tooltip_alnum,
+            exe_path: Some(exe_path.to_owned()),
+            exe_exists,
+            exe_stem,
+            parent_name,
+            has_snapshot,
+            promoted,
+        }
+    }
+
+    #[test]
+    fn win11_matching_handles_store_apps_spaces_and_prefers_live_entries() {
+        let reg = vec![
+            record(
+                "old_wa",
+                "",
+                r"C:\Program Files\WindowsApps\5319275A.WhatsAppDesktop_2.2585_x64\WhatsApp.Root.exe",
+                false,
+                true,
+                false,
+            ),
+            record(
+                "new_wa",
+                "",
+                r"C:\Program Files\WindowsApps\5319275A.WhatsAppDesktop_2.2647_x64\WhatsApp.Root.exe",
+                true,
+                true,
+                false,
+            ),
+            record(
+                "stream_deck",
+                "",
+                r"C:\Program Files\Elgato\StreamDeck\StreamDeck.exe",
+                true,
+                true,
+                false,
+            ),
+            record(
+                "obs",
+                "",
+                r"C:\Program Files\obs-studio\bin\64bit\obs64.exe",
+                true,
+                true,
+                false,
+            ),
+        ];
+        let mut cache = None;
+        let wa = match_win11_record(&reg, "WhatsApp", &mut cache);
+        assert_eq!(wa.map(|r| r.subkey.as_str()), Some("new_wa"));
+
+        let sd = match_win11_record(&reg, "Stream Deck", &mut cache);
+        assert_eq!(sd.map(|r| r.subkey.as_str()), Some("stream_deck"));
+
+        let obs = match_win11_record(&reg, "OBS Studio", &mut cache);
+        assert_eq!(obs.map(|r| r.subkey.as_str()), Some("obs"));
+    }
+
+    #[test]
+    fn isolate_live_tile_icon_removes_exterior_bg_and_preserves_interior() {
+        // 20x20 tile with dark-gray flyout background [32, 32, 32, 255] and
+        // a 10x10 bright green ring [0, 220, 0, 255] enclosing a dark-gray hole.
+        let (w, h) = (20u32, 20u32);
+        let mut tile = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let o = ((y * w + x) * 4) as usize;
+                let in_outer = (5..15).contains(&x) && (5..15).contains(&y);
+                let in_inner = (8..12).contains(&x) && (8..12).contains(&y);
+                if in_outer && !in_inner {
+                    tile[o..o + 4].copy_from_slice(&[0, 220, 0, 255]);
+                } else {
+                    tile[o..o + 4].copy_from_slice(&[32, 32, 32, 255]);
+                }
+            }
+        }
+        let Some(icon) = isolate_live_tile_icon(w, h, tile) else {
+            panic!("should isolate 10x10 icon");
+        };
+        assert_eq!((icon.width, icon.height), (10, 10));
+        // Interior center pixel (5, 5) must stay opaque even though it matches bg color.
+        let center = ((5 * icon.width + 5) * 4) as usize;
+        assert_eq!(icon.bgra[center + 3], 255);
     }
 }

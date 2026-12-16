@@ -468,5 +468,7 @@
   "lowBatteryAlert": "배터리 부족 알림",
   "lowBatteryAlertHint": "전원이 연결되지 않은 상태에서 배터리가 20%, 10%, 5%일 때 macOS 스타일 배너를 표시합니다.",
   "shakeToLocate": "마우스 포인터를 흔들어 위치 찾기",
-  "shakeToLocateHint": "macOS처럼 마우스를 좌우로 빠르게 흔들면 커서가 잠시 커집니다."
+  "shakeToLocateHint": "macOS처럼 마우스를 좌우로 빠르게 흔들면 커서가 잠시 커집니다.",
+  "shakeToLocateSensitivity": "흔들기 민감도",
+  "shakeToLocateSensitivityHint": "값이 낮을수록 더 세게 흔들어야 하며, 높을수록 쉽게 반응합니다."
 }

@@ -468,5 +468,7 @@
   "lowBatteryAlert": "低电量提醒",
   "lowBatteryAlertHint": "未接电源且电量降至 20%、10% 和 5% 时显示 macOS 风格悬浮提醒。",
   "shakeToLocate": "摇动鼠标指针以定位",
-  "shakeToLocateHint": "快速左右晃动鼠标时临时放大指针，就像在 macOS 上一样。"
+  "shakeToLocateHint": "快速左右晃动鼠标时临时放大指针，就像在 macOS 上一样。",
+  "shakeToLocateSensitivity": "摇动灵敏度",
+  "shakeToLocateSensitivityHint": "数值越低需要更用力摇动；数值越高越容易触发。"
 }

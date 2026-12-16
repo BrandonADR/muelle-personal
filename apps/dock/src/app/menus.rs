@@ -784,10 +784,13 @@ impl App {
 
     pub(super) fn sync_shake_cursor(&mut self) {
         if self.config.shake_to_locate {
+            let sensitivity = self.config.shake_to_locate_sensitivity;
+            muelle_shell::shake_cursor::set_sensitivity(sensitivity);
             if self.shake_watch.is_none() {
                 self.shake_watch = muelle_shell::shake_cursor::ShakeWatch::start(
                     self.input.0 as isize,
                     super::CURSOR_SHAKE,
+                    sensitivity,
                 );
             }
         } else {

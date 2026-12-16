@@ -468,5 +468,7 @@
   "lowBatteryAlert": "تنبيهات انخفاض البطارية",
   "lowBatteryAlertHint": "يعرض شريطًا عائمًا بنمط macOS عند 20% و10% و5% بدون شاحن.",
   "shakeToLocate": "هز مؤشر الماوس لتحديد موقعه",
-  "shakeToLocateHint": "يكبر المؤشر مؤقتًا عند تحريك الماوس بسرعة يمينًا ويسارًا كما في macOS."
+  "shakeToLocateHint": "يكبر المؤشر مؤقتًا عند تحريك الماوس بسرعة يمينًا ويسارًا كما في macOS.",
+  "shakeToLocateSensitivity": "حساسية الهز",
+  "shakeToLocateSensitivityHint": "القيم الأقل تتطلب هزًا أقوى؛ القيم الأعلى تعمل بسهولة أكبر."
 }

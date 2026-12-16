@@ -304,6 +304,9 @@ pub struct Config {
     pub low_battery_alert: bool,
     /// macOS-style Shake Mouse Pointer to Locate cursor enlargement effect.
     pub shake_to_locate: bool,
+    /// Sensitivity (1..=10) for Shake Mouse Pointer to Locate; lower requires
+    /// more vigorous shaking, higher triggers more easily.
+    pub shake_to_locate_sensitivity: u8,
     // Retired switches, whose saved values are ignored: the attention
     // indicator follows Windows' own "Show badges on taskbar apps"; icons
     // always bounce for attention; window previews always have a close
@@ -851,6 +854,7 @@ impl Config {
         self.dock_window_gap = self
             .dock_window_gap
             .clamp(DOCK_WINDOW_GAP_RANGE.0, DOCK_WINDOW_GAP_RANGE.1);
+        self.shake_to_locate_sensitivity = self.shake_to_locate_sensitivity.clamp(1, 10);
         self.dock_monitor = self.dock_monitor.filter(|id| {
             !id.trim().is_empty() && id.len() <= 512 && !id.chars().any(char::is_control)
         });
@@ -1073,6 +1077,7 @@ impl Default for Config {
             hidden_icons_panel: true,
             low_battery_alert: true,
             shake_to_locate: true,
+            shake_to_locate_sensitivity: 5,
         }
     }
 }

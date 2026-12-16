@@ -468,5 +468,7 @@
   "lowBatteryAlert": "Low battery alerts",
   "lowBatteryAlertHint": "Shows a macOS-style floating glass banner when unplugged at 20%, 10%, and 5% battery.",
   "shakeToLocate": "Shake mouse pointer to locate",
-  "shakeToLocateHint": "Briefly enlarges the cursor when you quickly shake the mouse side to side, like on macOS."
+  "shakeToLocateHint": "Briefly enlarges the cursor when you quickly shake the mouse side to side, like on macOS.",
+  "shakeToLocateSensitivity": "Shake sensitivity",
+  "shakeToLocateSensitivityHint": "Lower values require a stronger shake; higher values trigger more easily."
 }

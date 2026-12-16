@@ -468,5 +468,7 @@
   "lowBatteryAlert": "Alertes de batterie faible",
   "lowBatteryAlertHint": "Affiche une bannière flottante de style macOS à 20 %, 10 % et 5 % sur batterie.",
   "shakeToLocate": "Secouer le pointeur pour le localiser",
-  "shakeToLocateHint": "Agrandit temporairement le curseur lorsque vous secouez rapidement la souris, comme sur macOS."
+  "shakeToLocateHint": "Agrandit temporairement le curseur lorsque vous secouez rapidement la souris, comme sur macOS.",
+  "shakeToLocateSensitivity": "Sensibilité de secousse",
+  "shakeToLocateSensitivityHint": "Des valeurs plus basses nécessitent un mouvement plus vif ; des valeurs plus élevées déclenchent plus facilement."
 }

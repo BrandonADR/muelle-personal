@@ -277,6 +277,8 @@ export interface Config {
   lowBatteryAlert?: boolean;
   /** macOS-style Shake Mouse Pointer to Locate cursor enlargement effect. */
   shakeToLocate?: boolean;
+  /** Sensitivity (1-10) for Shake Mouse Pointer to Locate. */
+  shakeToLocateSensitivity?: number;
   menuBarCircle?: boolean;
   menuBarCircleMenu?: boolean;
   menuBarIcon?: MenuBarIcon;
@@ -288,6 +290,7 @@ export const DOCK_EDGE_GAP = { min: 0, max: 32 } as const;
 export const DOCK_WINDOW_GAP = { min: 0, max: 32 } as const;
 export const USAGE_SPACING = { min: 0, max: 48 } as const;
 export const USAGE_INNER_SPACING = { min: 0, max: 24 } as const;
+export const SHAKE_SENSITIVITY = { min: 1, max: 10 } as const;
 export const MAX_MAGNIFIED_SIZE = 160;
 
 export const loadConfig = () => invoke<Config>("get_config");

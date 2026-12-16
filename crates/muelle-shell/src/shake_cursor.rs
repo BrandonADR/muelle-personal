@@ -8,7 +8,7 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU8, AtomicU32, Ordering};
 use std::thread::{self, JoinHandle};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -19,16 +19,35 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_MOUSEMOVE, WM_QUIT,
 };
 
-/// Sliding window for counting rapid horizontal direction reversals (ms).
-const WINDOW_MS: u64 = 520;
-/// Minimum horizontal delta (px) to count as a meaningful movement segment.
-const MIN_SEGMENT_PX: i32 = 12;
-/// Minimum number of horizontal direction reversals within `WINDOW_MS`.
-const MIN_REVERSALS: usize = 4;
-/// Minimum total horizontal travel (px) within `WINDOW_MS`.
-const MIN_TRAVEL_PX: i32 = 240;
+/// Default shake sensitivity level (1 = least sensitive, 10 = most sensitive).
+pub const DEFAULT_SENSITIVITY: u8 = 5;
 /// Minimum spacing between posted notifications (ms) while shaking continues.
 const NOTIFY_THROTTLE_MS: u64 = 80;
+
+#[derive(Clone, Copy, Debug)]
+struct ShakeThresholds {
+    window_ms: u64,
+    min_segment_px: i32,
+    min_reversals: usize,
+    min_travel_px: i32,
+}
+
+impl ShakeThresholds {
+    /// Maps user sensitivity `1..=10` (1 = requires vigorous shaking, 5 = balanced,
+    /// 10 = very easy to trigger) to concrete gesture thresholds.
+    fn for_sensitivity(level: u8) -> Self {
+        let clamped = level.clamp(1, 10);
+        // `t` runs 0.0 (level 1, least sensitive) -> 1.0 (level 10, most sensitive).
+        let t = f32::from(clamped - 1) / 9.0;
+        let lerp_i32 = |lo: i32, hi: i32| (lo as f32 + (hi - lo) as f32 * t).round() as i32;
+        Self {
+            window_ms: lerp_i32(420, 560) as u64,
+            min_segment_px: lerp_i32(45, 12),
+            min_reversals: lerp_i32(7, 4) as usize,
+            min_travel_px: lerp_i32(760, 240),
+        }
+    }
+}
 
 /// Pure state machine that detects rapid side-to-side mouse shaking.
 #[derive(Debug, Default)]
@@ -41,9 +60,16 @@ pub struct ShakeDetector {
 }
 
 impl ShakeDetector {
-    /// Feeds a mouse X coordinate and monotonic timestamp (ms).
-    /// Returns `true` when a shake gesture is detected (or sustained).
+    /// Feeds a mouse X coordinate and monotonic timestamp (ms) using the default
+    /// sensitivity. Returns `true` when a shake gesture is detected (or sustained).
     pub fn on_move(&mut self, x: i32, now_ms: u64) -> bool {
+        self.on_move_with_sensitivity(x, now_ms, DEFAULT_SENSITIVITY)
+    }
+
+    /// Feeds a mouse X coordinate and monotonic timestamp (ms) using a custom
+    /// sensitivity level (`1..=10`).
+    pub fn on_move_with_sensitivity(&mut self, x: i32, now_ms: u64, sensitivity: u8) -> bool {
+        let cfg = ShakeThresholds::for_sensitivity(sensitivity);
         let Some(prev_x) = self.last_x.replace(x) else {
             return false;
         };
@@ -55,7 +81,7 @@ impl ShakeDetector {
 
         // Evict stale reversals outside the sliding window.
         while let Some(&(t, _)) = self.reversals.front() {
-            if now_ms.saturating_sub(t) > WINDOW_MS {
+            if now_ms.saturating_sub(t) > cfg.window_ms {
                 self.reversals.pop_front();
             } else {
                 break;
@@ -74,7 +100,7 @@ impl ShakeDetector {
         }
 
         // Direction reversed: record the completed segment if it wasn't tiny jitter.
-        if self.accum_dx >= MIN_SEGMENT_PX {
+        if self.accum_dx >= cfg.min_segment_px {
             self.reversals.push_back((now_ms, self.accum_dx));
             self.last_dir = dir;
             self.accum_dx = dx.abs();
@@ -90,7 +116,7 @@ impl ShakeDetector {
             .iter()
             .map(|&(_, d)| d)
             .fold(0i32, i32::saturating_add);
-        if self.reversals.len() >= MIN_REVERSALS && total_travel >= MIN_TRAVEL_PX {
+        if self.reversals.len() >= cfg.min_reversals && total_travel >= cfg.min_travel_px {
             let throttled = self
                 .last_notified_ms
                 .is_some_and(|t| now_ms.saturating_sub(t) < NOTIFY_THROTTLE_MS);
@@ -105,6 +131,12 @@ impl ShakeDetector {
 
 static TARGET_HWND: AtomicIsize = AtomicIsize::new(0);
 static TARGET_MSG: AtomicU32 = AtomicU32::new(0);
+static SENSITIVITY: AtomicU8 = AtomicU8::new(DEFAULT_SENSITIVITY);
+
+/// Updates the active shake sensitivity (`1..=10`) immediately without restarting the hook.
+pub fn set_sensitivity(level: u8) {
+    SENSITIVITY.store(level.clamp(1, 10), Ordering::Relaxed);
+}
 
 thread_local! {
     static DETECTOR: RefCell<ShakeDetector> = RefCell::new(ShakeDetector::default());
@@ -114,7 +146,11 @@ unsafe extern "system" fn mouse_hook_proc(code: i32, w: WPARAM, l: LPARAM) -> LR
     if code >= 0 && w.0 as u32 == WM_MOUSEMOVE {
         // SAFETY: For HC_ACTION on WH_MOUSE_LL, `l` points to a valid `MSLLHOOKSTRUCT`.
         let info = unsafe { &*(l.0 as *const MSLLHOOKSTRUCT) };
-        let triggered = DETECTOR.with(|d| d.borrow_mut().on_move(info.pt.x, u64::from(info.time)));
+        let sensitivity = SENSITIVITY.load(Ordering::Relaxed);
+        let triggered = DETECTOR.with(|d| {
+            d.borrow_mut()
+                .on_move_with_sensitivity(info.pt.x, u64::from(info.time), sensitivity)
+        });
         if triggered {
             let raw_hwnd = TARGET_HWND.load(Ordering::Relaxed);
             let msg = TARGET_MSG.load(Ordering::Relaxed);
@@ -139,9 +175,10 @@ pub struct ShakeWatch {
 impl ShakeWatch {
     /// Starts watching mouse motion and posts `message` to `hwnd` on shake.
     #[must_use]
-    pub fn start(hwnd: isize, message: u32) -> Option<Self> {
+    pub fn start(hwnd: isize, message: u32, sensitivity: u8) -> Option<Self> {
         TARGET_HWND.store(hwnd, Ordering::Relaxed);
         TARGET_MSG.store(message, Ordering::Relaxed);
+        set_sensitivity(sensitivity);
 
         let (tx, rx) = std::sync::mpsc::channel();
         let handle = thread::Builder::new()
@@ -215,16 +252,17 @@ mod tests {
         assert!(!slow.on_move(600, 2600));
         assert!(!slow.on_move(500, 3300));
 
-        // Rapid side-to-side shake triggers reliably.
+        // Rapid side-to-side shake triggers reliably at default sensitivity.
         let mut fast = ShakeDetector::default();
         let samples = [
             (500, 100),
-            (600, 130),
-            (490, 170),
-            (610, 210),
-            (480, 250),
-            (620, 290),
-            (470, 330),
+            (620, 130),
+            (480, 170),
+            (630, 210),
+            (470, 250),
+            (640, 290),
+            (460, 330),
+            (630, 370),
         ];
         let mut fired = false;
         for (x, t) in samples {
@@ -233,5 +271,28 @@ mod tests {
             }
         }
         assert!(fired);
+    }
+
+    #[test]
+    fn sensitivity_scales_trigger_difficulty() {
+        // A mild shake that triggers at high sensitivity (10) should NOT trigger at low sensitivity (1).
+        let mild = [
+            (500, 100),
+            (570, 140),
+            (500, 180),
+            (570, 220),
+            (500, 260),
+            (570, 300),
+        ];
+        let mut low = ShakeDetector::default();
+        let mut high = ShakeDetector::default();
+        let low_fired = mild
+            .iter()
+            .any(|&(x, t)| low.on_move_with_sensitivity(x, t, 1));
+        let high_fired = mild
+            .iter()
+            .any(|&(x, t)| high.on_move_with_sensitivity(x, t, 10));
+        assert!(!low_fired);
+        assert!(high_fired);
     }
 }
