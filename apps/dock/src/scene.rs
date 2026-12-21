@@ -1258,13 +1258,11 @@ pub struct Scene {
     pub root: ContainerVisual,
     frame: DockFrame,
     height: f32,
-    stroke: f32,
     label_gap: f32,
     indicator_size: f32,
     indicator_y: f32,
-    frames: [Visual; 3],
+    frames: [Visual; 2],
     outline: CompositionRoundedRectangleGeometry,
-    rim_geometry: CompositionRoundedRectangleGeometry,
     content: ContainerVisual,
     /// Frame drawn around the icon a dragged app would join.
     merge: ShapeVisual,
@@ -1340,11 +1338,10 @@ impl Scene {
         let GlassSurface {
             glass,
             outline,
-            rim,
-            rim_geometry,
+            rim: _,
+            rim_geometry: _,
         } = GlassSurface::build(gfx, theme, radius, stroke, frame.edge)?;
         layers.InsertAtTop(&glass)?;
-        layers.InsertAtTop(&rim)?;
 
         // Children are placed in window coordinates through `frame`.
         let content = c.CreateContainerVisual()?;
@@ -1421,13 +1418,11 @@ impl Scene {
             root,
             frame,
             height: layout.height,
-            stroke,
             label_gap: 8.0 * scale,
             indicator_size,
             indicator_y: indicator_y(layout.height, scale),
-            frames: [shadow_host.cast()?, glass.cast()?, rim.cast()?],
+            frames: [shadow_host.cast()?, glass.cast()?],
             outline,
-            rim_geometry,
             content,
             merge,
             merge_geometry,
@@ -1632,8 +1627,6 @@ impl Scene {
             frame.SetOffset(offset)?;
         }
         self.outline.SetSize(size)?;
-        self.rim_geometry
-            .SetSize(v2(size.X - self.stroke, size.Y - self.stroke))?;
 
         for (index, rect) in state.rects.iter().enumerate() {
             let Rect {

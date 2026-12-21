@@ -54,7 +54,7 @@ use windows::{
 use windows_numerics::{Vector2, Vector3};
 
 use crate::{
-    appearance::{self, Material},
+    appearance,
     gfx::{Gfx, Ink},
     scene::Theme,
 };
@@ -68,8 +68,7 @@ const CF_UNICODETEXT: u32 = 13;
 const PANEL_W: f32 = 340.0;
 const PAD: f32 = 12.0;
 const GAP: f32 = 10.0;
-const CARD_R: f32 = 14.0;
-const PANEL_R: f32 = 18.0;
+const CARD_R: f32 = 18.0;
 const TOP_ROW_H: f32 = 114.0;
 const POWER_CARD_H: f32 = 58.0;
 const SLIDER_CARD_H: f32 = 62.0;
@@ -259,6 +258,40 @@ fn read_clipboard_text(hwnd: HWND) -> Option<String> {
     clippy::too_many_arguments,
     reason = "DirectComposition rounded rectangle helper takes geometry and brush parameters"
 )]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Places an independent floating glass card using the active Dock appearance"
+)]
+fn add_floating_card(
+    look: appearance::Look,
+    gfx: &Gfx,
+    layers: &VisualCollection,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    radius: f32,
+    scale: f32,
+) -> Result<()> {
+    let card = Theme::floating_panel(
+        look,
+        gfx,
+        Vector2 {
+            X: width,
+            Y: height,
+        },
+        radius.min(width / 2.0).min(height / 2.0),
+        scale,
+    )?;
+    card.SetOffset(Vector3 {
+        X: x.round(),
+        Y: y.round(),
+        Z: 0.0,
+    })?;
+    layers.InsertAtTop(&card)?;
+    Ok(())
+}
+
 fn add_rounded_rect(
     gfx: &Gfx,
     layers: &VisualCollection,
@@ -370,8 +403,6 @@ fn add_text(
 }
 
 struct Palette {
-    card_fill: Color,
-    card_border: Color,
     pill_off: Color,
     row_active: Color,
     input_fill: Color,
@@ -388,8 +419,6 @@ fn palette(look: appearance::Look) -> Palette {
     if !look.glass.is_translucent() {
         return if look.light {
             Palette {
-                card_fill: rgba(246, 246, 250, 255),
-                card_border: rgba(0, 0, 0, 26),
                 pill_off: rgba(0, 0, 0, 20),
                 row_active: rgba(0, 122, 255, 28),
                 input_fill: rgba(255, 255, 255, 255),
@@ -403,8 +432,6 @@ fn palette(look: appearance::Look) -> Palette {
             }
         } else {
             Palette {
-                card_fill: rgba(54, 56, 62, 255),
-                card_border: rgba(255, 255, 255, 26),
                 pill_off: rgba(255, 255, 255, 32),
                 row_active: rgba(10, 132, 255, 56),
                 input_fill: rgba(34, 36, 42, 255),
@@ -419,14 +446,7 @@ fn palette(look: appearance::Look) -> Palette {
         };
     }
     if look.light {
-        let (card_a, border_a) = match look.material {
-            Material::LiquidGlass => (92, 178),
-            Material::Frosted => (188, 126),
-            _ => (156, 118),
-        };
         Palette {
-            card_fill: rgba(255, 255, 255, card_a),
-            card_border: rgba(255, 255, 255, border_a),
             pill_off: rgba(0, 0, 0, 22),
             row_active: rgba(0, 122, 255, 28),
             input_fill: rgba(255, 255, 255, 220),
@@ -439,15 +459,7 @@ fn palette(look: appearance::Look) -> Palette {
             accent_green: rgba(52, 199, 89, 235),
         }
     } else {
-        let (card_a, border_a) = match look.material {
-            Material::Clear => (14, 62),
-            Material::LiquidGlass => (20, 66),
-            Material::Frosted => (34, 36),
-            Material::Standard => (26, 30),
-        };
         Palette {
-            card_fill: rgba(255, 255, 255, card_a),
-            card_border: rgba(255, 255, 255, border_a),
             pill_off: rgba(255, 255, 255, 32),
             row_active: rgba(10, 132, 255, 56),
             input_fill: rgba(0, 0, 0, 96),
@@ -975,7 +987,6 @@ impl ControlCenter {
         let px = |v: f32| (v * s).round();
         let width = px(PANEL_W);
         let height = px(self.panel_height());
-        let radius = px(PANEL_R);
         // Always follow the Dock's selected design (Liquid Glass, Clear, Frosted, Light, Dark, Auto).
         let look = appearance::current();
         let pal = palette(look);
@@ -988,46 +999,29 @@ impl ControlCenter {
         let layers = self.root.Children()?;
         layers.RemoveAll()?;
 
-        let panel = Theme::floating_panel(
-            look,
-            gfx,
-            Vector2 {
-                X: width,
-                Y: height,
-            },
-            radius,
-            s,
-        )?;
-        layers.InsertAtTop(&panel)?;
-
         match self.state.view {
-            PanelView::Main => self.render_main(gfx, &layers, &pal)?,
-            PanelView::Wifi => self.render_wifi_subview(gfx, &layers, &pal)?,
-            PanelView::Bluetooth => self.render_bluetooth_subview(gfx, &layers, &pal)?,
+            PanelView::Main => self.render_main(look, gfx, &layers, &pal)?,
+            PanelView::Wifi => self.render_wifi_subview(look, gfx, &layers, &pal)?,
+            PanelView::Bluetooth => self.render_bluetooth_subview(look, gfx, &layers, &pal)?,
         }
 
         Ok(())
     }
 
-    fn render_main(&mut self, gfx: &Gfx, layers: &VisualCollection, pal: &Palette) -> Result<()> {
+    fn render_main(
+        &mut self,
+        look: appearance::Look,
+        gfx: &Gfx,
+        layers: &VisualCollection,
+        pal: &Palette,
+    ) -> Result<()> {
         let s = self.scale;
         let px = |v: f32| (v * s).round();
         let inner_w = PANEL_W - PAD * 2.0;
         let half_w = (inner_w - GAP) / 2.0;
         let mut cur_y = PAD;
 
-        // --- Row 1 Left: Connectivity card (Wi-Fi + Bluetooth) ---
-        add_rounded_rect(
-            gfx,
-            layers,
-            px(PAD),
-            px(cur_y),
-            px(half_w),
-            px(TOP_ROW_H),
-            px(CARD_R),
-            pal.card_fill,
-            Some(pal.card_border),
-        )?;
+        // --- Row 1 Left: Connectivity (Wi-Fi + Bluetooth) ---
         let wifi_sub = if !self.state.wifi_on {
             "Desactivado".to_owned()
         } else if let Some(net) = self.state.wifi_networks.iter().find(|n| n.connected) {
@@ -1052,13 +1046,17 @@ impl ControlCenter {
             "Activado".to_owned()
         };
 
+        let mini_h = (TOP_ROW_H - GAP) / 2.0;
+
         self.draw_connectivity_row(
+            look,
             gfx,
             layers,
             pal,
             PAD,
-            cur_y + 10.0,
+            cur_y,
             half_w,
+            mini_h,
             '\u{E701}',
             "Wi-Fi",
             &wifi_sub,
@@ -1068,12 +1066,14 @@ impl ControlCenter {
             Action::OpenWifiView,
         )?;
         self.draw_connectivity_row(
+            look,
             gfx,
             layers,
             pal,
             PAD,
-            cur_y + 62.0,
+            cur_y + mini_h + GAP,
             half_w,
+            mini_h,
             '\u{E702}',
             "Bluetooth",
             &bt_sub,
@@ -1083,10 +1083,10 @@ impl ControlCenter {
             Action::OpenBluetoothView,
         )?;
 
-        // --- Row 1 Right: Airplane Mode + Night Light stacked cards ---
+        // --- Row 1 Right: Airplane Mode + Night Light floating pills ---
         let right_x = PAD + half_w + GAP;
-        let mini_h = (TOP_ROW_H - GAP) / 2.0;
         self.draw_mini_toggle(
+            look,
             gfx,
             layers,
             pal,
@@ -1101,6 +1101,7 @@ impl ControlCenter {
             Action::ToggleAirplane,
         )?;
         self.draw_mini_toggle(
+            look,
             gfx,
             layers,
             pal,
@@ -1116,8 +1117,9 @@ impl ControlCenter {
         )?;
         cur_y += TOP_ROW_H + GAP;
 
-        // --- Row 2: Power Mode Card ---
-        add_rounded_rect(
+        // --- Row 2: Power Mode Floating Card ---
+        add_floating_card(
+            look,
             gfx,
             layers,
             px(PAD),
@@ -1125,8 +1127,7 @@ impl ControlCenter {
             px(inner_w),
             px(POWER_CARD_H),
             px(CARD_R),
-            pal.card_fill,
-            Some(pal.card_border),
+            s,
         )?;
         add_text(
             gfx,
@@ -1199,8 +1200,8 @@ impl ControlCenter {
         // --- Row 3: Brightness Slider ---
         if let Some(bright) = self.state.brightness {
             self.draw_slider_card(
-                gfx, layers, pal, PAD, cur_y, inner_w, "Pantalla", '\u{E706}', bright, false, None,
-                true,
+                look, gfx, layers, pal, PAD, cur_y, inner_w, "Pantalla", '\u{E706}', bright, false,
+                None, true,
             )?;
             cur_y += SLIDER_CARD_H + GAP;
         }
@@ -1217,6 +1218,7 @@ impl ControlCenter {
             }
         };
         self.draw_slider_card(
+            look,
             gfx,
             layers,
             pal,
@@ -1241,7 +1243,8 @@ impl ControlCenter {
             .collect();
         let row_count = devices.len().max(1);
         let audio_h = AUDIO_HEADER_H + row_count as f32 * AUDIO_ROW_H + 10.0;
-        add_rounded_rect(
+        add_floating_card(
+            look,
             gfx,
             layers,
             px(PAD),
@@ -1249,8 +1252,7 @@ impl ControlCenter {
             px(inner_w),
             px(audio_h),
             px(CARD_R),
-            pal.card_fill,
-            Some(pal.card_border),
+            s,
         )?;
         let tab_w = (inner_w - 20.0 - 6.0) / 2.0;
         for (idx, (tab, title)) in [(AudioTab::Output, "Salida"), (AudioTab::Input, "Entrada")]
@@ -1369,8 +1371,13 @@ impl ControlCenter {
         Ok(())
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Draws a floating sub-panel header with back button, title, and toggle switch"
+    )]
     fn draw_sub_header(
         &mut self,
+        look: appearance::Look,
         gfx: &Gfx,
         layers: &VisualCollection,
         pal: &Palette,
@@ -1382,16 +1389,16 @@ impl ControlCenter {
         let px = |v: f32| (v * s).round();
         let inner_w = PANEL_W - PAD * 2.0;
 
-        add_rounded_rect(
+        add_floating_card(
+            look,
             gfx,
             layers,
             px(PAD),
             px(PAD),
             px(inner_w),
             px(SUB_HEADER_H),
-            px(CARD_R),
-            pal.card_fill,
-            Some(pal.card_border),
+            px(SUB_HEADER_H / 2.0),
+            s,
         )?;
 
         let back_x = PAD + 6.0;
@@ -1485,8 +1492,13 @@ impl ControlCenter {
         Ok(())
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Draws a floating sub-panel footer button linking to Windows Settings"
+    )]
     fn draw_sub_footer(
         &mut self,
+        look: appearance::Look,
         gfx: &Gfx,
         layers: &VisualCollection,
         pal: &Palette,
@@ -1497,16 +1509,16 @@ impl ControlCenter {
         let s = self.scale;
         let px = |v: f32| (v * s).round();
         let inner_w = PANEL_W - PAD * 2.0;
-        add_rounded_rect(
+        add_floating_card(
+            look,
             gfx,
             layers,
             px(PAD),
             px(y),
             px(inner_w),
             px(SUB_FOOTER_H),
-            px(CARD_R),
-            pal.card_fill,
-            Some(pal.card_border),
+            px(SUB_FOOTER_H / 2.0),
+            s,
         )?;
         add_text(
             gfx,
@@ -1545,6 +1557,7 @@ impl ControlCenter {
 
     fn render_wifi_subview(
         &mut self,
+        look: appearance::Look,
         gfx: &Gfx,
         layers: &VisualCollection,
         pal: &Palette,
@@ -1554,6 +1567,7 @@ impl ControlCenter {
         let inner_w = PANEL_W - PAD * 2.0;
 
         self.draw_sub_header(
+            look,
             gfx,
             layers,
             pal,
@@ -1565,7 +1579,8 @@ impl ControlCenter {
         let mut cur_y = PAD + SUB_HEADER_H + GAP;
         if !self.state.wifi_on {
             let body_h = 52.0;
-            add_rounded_rect(
+            add_floating_card(
+                look,
                 gfx,
                 layers,
                 px(PAD),
@@ -1573,8 +1588,7 @@ impl ControlCenter {
                 px(inner_w),
                 px(body_h),
                 px(CARD_R),
-                pal.card_fill,
-                Some(pal.card_border),
+                s,
             )?;
             add_text(
                 gfx,
@@ -1598,7 +1612,8 @@ impl ControlCenter {
                 0.0
             };
             let card_h = PW_CARD_H + status_h;
-            add_rounded_rect(
+            add_floating_card(
+                look,
                 gfx,
                 layers,
                 px(PAD),
@@ -1606,8 +1621,7 @@ impl ControlCenter {
                 px(inner_w),
                 px(card_h),
                 px(CARD_R),
-                pal.card_fill,
-                Some(pal.card_border),
+                s,
             )?;
             add_text(
                 gfx,
@@ -1805,7 +1819,8 @@ impl ControlCenter {
                 0.0
             };
             let body_h = SUB_SECTION_H + status_h + rows as f32 * SUB_ROW_H + 12.0;
-            add_rounded_rect(
+            add_floating_card(
+                look,
                 gfx,
                 layers,
                 px(PAD),
@@ -1813,8 +1828,7 @@ impl ControlCenter {
                 px(inner_w),
                 px(body_h),
                 px(CARD_R),
-                pal.card_fill,
-                Some(pal.card_border),
+                s,
             )?;
 
             add_text(
@@ -2020,6 +2034,7 @@ impl ControlCenter {
         }
 
         self.draw_sub_footer(
+            look,
             gfx,
             layers,
             pal,
@@ -2032,6 +2047,7 @@ impl ControlCenter {
 
     fn render_bluetooth_subview(
         &mut self,
+        look: appearance::Look,
         gfx: &Gfx,
         layers: &VisualCollection,
         pal: &Palette,
@@ -2041,6 +2057,7 @@ impl ControlCenter {
         let inner_w = PANEL_W - PAD * 2.0;
 
         self.draw_sub_header(
+            look,
             gfx,
             layers,
             pal,
@@ -2052,7 +2069,8 @@ impl ControlCenter {
         let mut cur_y = PAD + SUB_HEADER_H + GAP;
         if !self.state.bluetooth_on {
             let body_h = 52.0;
-            add_rounded_rect(
+            add_floating_card(
+                look,
                 gfx,
                 layers,
                 px(PAD),
@@ -2060,8 +2078,7 @@ impl ControlCenter {
                 px(inner_w),
                 px(body_h),
                 px(CARD_R),
-                pal.card_fill,
-                Some(pal.card_border),
+                s,
             )?;
             add_text(
                 gfx,
@@ -2087,7 +2104,8 @@ impl ControlCenter {
                 .collect();
             let rows = devs.len().max(1);
             let body_h = SUB_SECTION_H + rows as f32 * SUB_ROW_H + 12.0;
-            add_rounded_rect(
+            add_floating_card(
+                look,
                 gfx,
                 layers,
                 px(PAD),
@@ -2095,8 +2113,7 @@ impl ControlCenter {
                 px(inner_w),
                 px(body_h),
                 px(CARD_R),
-                pal.card_fill,
-                Some(pal.card_border),
+                s,
             )?;
 
             add_text(
@@ -2259,6 +2276,7 @@ impl ControlCenter {
         }
 
         self.draw_sub_footer(
+            look,
             gfx,
             layers,
             pal,
@@ -2271,16 +2289,18 @@ impl ControlCenter {
 
     #[expect(
         clippy::too_many_arguments,
-        reason = "Draws a connectivity row with toggle circle, status text, and sub-panel chevron"
+        reason = "Draws a floating connectivity pill with toggle circle, status text, and sub-panel chevron"
     )]
     fn draw_connectivity_row(
         &mut self,
+        look: appearance::Look,
         gfx: &Gfx,
         layers: &VisualCollection,
         pal: &Palette,
         x: f32,
         y: f32,
         w: f32,
+        h: f32,
         glyph: char,
         title: &str,
         subtitle: &str,
@@ -2291,9 +2311,10 @@ impl ControlCenter {
     ) -> Result<()> {
         let s = self.scale;
         let px = |v: f32| (v * s).round();
+        add_floating_card(look, gfx, layers, px(x), px(y), px(w), px(h), px(h / 2.0), s)?;
         let circle = 34.0;
         let cx = x + 10.0;
-        let cy = y + 4.0;
+        let cy = y + (h - circle) / 2.0;
         add_rounded_rect(
             gfx,
             layers,
@@ -2357,7 +2378,7 @@ impl ControlCenter {
                 x: px(cx - 2.0),
                 y: px(y),
                 w: px(circle + 6.0),
-                h: px(42.0),
+                h: px(h),
             },
             toggle_action,
         ));
@@ -2366,7 +2387,7 @@ impl ControlCenter {
                 x: px(cx + circle + 4.0),
                 y: px(y),
                 w: px(w - circle - 14.0),
-                h: px(42.0),
+                h: px(h),
             },
             open_view_action,
         ));
@@ -2375,10 +2396,11 @@ impl ControlCenter {
 
     #[expect(
         clippy::too_many_arguments,
-        reason = "Draws a compact toggle card for Airplane Mode and Night Light"
+        reason = "Draws a compact floating toggle pill for Airplane Mode and Night Light"
     )]
     fn draw_mini_toggle(
         &mut self,
+        look: appearance::Look,
         gfx: &Gfx,
         layers: &VisualCollection,
         pal: &Palette,
@@ -2394,17 +2416,7 @@ impl ControlCenter {
     ) -> Result<()> {
         let s = self.scale;
         let px = |v: f32| (v * s).round();
-        add_rounded_rect(
-            gfx,
-            layers,
-            px(x),
-            px(y),
-            px(w),
-            px(h),
-            px(CARD_R),
-            pal.card_fill,
-            Some(pal.card_border),
-        )?;
+        add_floating_card(look, gfx, layers, px(x), px(y), px(w), px(h), px(h / 2.0), s)?;
         let circle = 30.0;
         let cx = x + 10.0;
         let cy = y + (h - circle) / 2.0;
@@ -2456,10 +2468,11 @@ impl ControlCenter {
 
     #[expect(
         clippy::too_many_arguments,
-        reason = "Draws a macOS-style capsule slider card for Brightness or Volume"
+        reason = "Draws a macOS-style floating capsule slider card for Brightness or Volume"
     )]
     fn draw_slider_card(
         &mut self,
+        look: appearance::Look,
         gfx: &Gfx,
         layers: &VisualCollection,
         pal: &Palette,
@@ -2475,7 +2488,8 @@ impl ControlCenter {
     ) -> Result<()> {
         let s = self.scale;
         let px = |v: f32| (v * s).round();
-        add_rounded_rect(
+        add_floating_card(
+            look,
             gfx,
             layers,
             px(x),
@@ -2483,8 +2497,7 @@ impl ControlCenter {
             px(w),
             px(SLIDER_CARD_H),
             px(CARD_R),
-            pal.card_fill,
-            Some(pal.card_border),
+            s,
         )?;
         add_text(
             gfx,
@@ -2531,7 +2544,7 @@ impl ControlCenter {
             px(track_h),
             px(track_h / 2.0),
             pal.trough,
-            Some(pal.card_border),
+            None,
         )?;
         let ratio = if muted {
             0.0

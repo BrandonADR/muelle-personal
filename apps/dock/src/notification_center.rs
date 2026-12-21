@@ -54,8 +54,7 @@ const NOTIFS_READY: u32 = WM_APP + 61;
 const PANEL_W: f32 = 356.0;
 const PAD: f32 = 12.0;
 const GAP: f32 = 10.0;
-const CARD_R: f32 = 14.0;
-const PANEL_R: f32 = 18.0;
+const CARD_R: f32 = 18.0;
 
 const NOTIF_HEADER_H: f32 = 34.0;
 const NOTIF_ITEM_H: f32 = 60.0;
@@ -112,8 +111,6 @@ enum Action {
 }
 
 struct Palette {
-    card_fill: Color,
-    card_border: Color,
     sub_card_fill: Color,
     pill_off: Color,
     row_active: Color,
@@ -134,20 +131,16 @@ fn palette(look: appearance::Look) -> Palette {
     if !look.glass.is_translucent() {
         return if look.light {
             Palette {
-                card_fill: rgba(246, 246, 250, 255),
-                card_border: rgba(0, 0, 0, 26),
-                sub_card_fill: rgba(255, 255, 255, 255),
-                pill_off: rgba(0, 0, 0, 20),
+                sub_card_fill: rgba(0, 0, 0, 12),
+                pill_off: rgba(0, 0, 0, 18),
                 row_active: rgba(0, 122, 255, 30),
                 ink: Ink::Dark,
                 accent_blue: rgba(0, 122, 255, 245),
             }
         } else {
             Palette {
-                card_fill: rgba(54, 56, 62, 255),
-                card_border: rgba(255, 255, 255, 26),
-                sub_card_fill: rgba(64, 66, 74, 255),
-                pill_off: rgba(255, 255, 255, 32),
+                sub_card_fill: rgba(255, 255, 255, 16),
+                pill_off: rgba(255, 255, 255, 28),
                 row_active: rgba(10, 132, 255, 56),
                 ink: Ink::Light,
                 accent_blue: rgba(10, 132, 255, 245),
@@ -155,32 +148,28 @@ fn palette(look: appearance::Look) -> Palette {
         };
     }
     if look.light {
-        let (card_a, border_a, sub_a) = match look.material {
-            Material::LiquidGlass => (92, 178, 120),
-            Material::Frosted => (188, 126, 210),
-            _ => (156, 118, 180),
+        let sub_a = match look.material {
+            Material::LiquidGlass => 54,
+            Material::Frosted => 92,
+            _ => 76,
         };
         Palette {
-            card_fill: rgba(255, 255, 255, card_a),
-            card_border: rgba(255, 255, 255, border_a),
             sub_card_fill: rgba(255, 255, 255, sub_a),
-            pill_off: rgba(0, 0, 0, 22),
+            pill_off: rgba(0, 0, 0, 20),
             row_active: rgba(0, 122, 255, 30),
             ink: Ink::Dark,
             accent_blue: rgba(0, 122, 255, 245),
         }
     } else {
-        let (card_a, border_a, sub_a) = match look.material {
-            Material::Clear => (14, 62, 20),
-            Material::LiquidGlass => (20, 66, 26),
-            Material::Frosted => (34, 36, 44),
-            Material::Standard => (26, 30, 34),
+        let sub_a = match look.material {
+            Material::Clear => 16,
+            Material::LiquidGlass => 20,
+            Material::Frosted => 28,
+            Material::Standard => 22,
         };
         Palette {
-            card_fill: rgba(255, 255, 255, card_a),
-            card_border: rgba(255, 255, 255, border_a),
             sub_card_fill: rgba(255, 255, 255, sub_a),
-            pill_off: rgba(255, 255, 255, 32),
+            pill_off: rgba(255, 255, 255, 28),
             row_active: rgba(10, 132, 255, 56),
             ink: Ink::Light,
             accent_blue: rgba(10, 132, 255, 245),
@@ -283,6 +272,40 @@ fn calendar_grid(year: i32, month: u32) -> [NaiveDate; 42] {
     clippy::too_many_arguments,
     reason = "DirectComposition rounded rectangle helper takes geometry and brush parameters"
 )]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Places an independent floating glass card using the active Dock appearance"
+)]
+fn add_floating_card(
+    look: appearance::Look,
+    gfx: &Gfx,
+    layers: &VisualCollection,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    radius: f32,
+    scale: f32,
+) -> Result<()> {
+    let card = Theme::floating_panel(
+        look,
+        gfx,
+        Vector2 {
+            X: width,
+            Y: height,
+        },
+        radius.min(width / 2.0).min(height / 2.0),
+        scale,
+    )?;
+    card.SetOffset(Vector3 {
+        X: x.round(),
+        Y: y.round(),
+        Z: 0.0,
+    })?;
+    layers.InsertAtTop(&card)?;
+    Ok(())
+}
+
 fn add_rounded_rect(
     gfx: &Gfx,
     layers: &VisualCollection,
@@ -793,7 +816,6 @@ impl NotificationCenter {
         let px = |v: f32| (v * s).round();
         let width = px(PANEL_W);
         let height = px(self.panel_height());
-        let radius = px(PANEL_R);
         // Always follow the Dock's selected design (Liquid Glass, Clear, Frosted, Light, Dark, Auto).
         let look = appearance::current();
         let pal = palette(look);
@@ -806,26 +828,15 @@ impl NotificationCenter {
         let layers = self.root.Children()?;
         layers.RemoveAll()?;
 
-        let panel = Theme::floating_panel(
-            look,
-            gfx,
-            Vector2 {
-                X: width,
-                Y: height,
-            },
-            radius,
-            s,
-        )?;
-        layers.InsertAtTop(&panel)?;
-
         let inner_w = PANEL_W - PAD * 2.0;
         let mut cur_y = PAD;
 
         // ============================================================
-        // SECTION 1: NOTIFICATIONS CARD
+        // SECTION 1: FLOATING NOTIFICATIONS CARD
         // ============================================================
         let notif_h = self.notif_card_height();
-        add_rounded_rect(
+        add_floating_card(
+            look,
             gfx,
             &layers,
             px(PAD),
@@ -833,8 +844,7 @@ impl NotificationCenter {
             px(inner_w),
             px(notif_h),
             px(CARD_R),
-            pal.card_fill,
-            Some(pal.card_border),
+            s,
         )?;
 
         let visible_list: Vec<ToastNotification> =
@@ -1001,7 +1011,7 @@ impl NotificationCenter {
                     px(NOTIF_ITEM_H),
                     px(11.0),
                     pal.sub_card_fill,
-                    Some(pal.card_border),
+                    None,
                 )?;
                 // Register card click BEFORE the close button so `×` takes priority on hit-test.
                 self.hits.push((
@@ -1125,11 +1135,12 @@ impl NotificationCenter {
         cur_y += notif_h + GAP;
 
         // ============================================================
-        // SECTION 2: INTERACTIVE MONTHLY CALENDAR CARD
+        // SECTION 2: FLOATING INTERACTIVE MONTHLY CALENDAR CARD
         // ============================================================
         let cal_h = Self::calendar_card_height();
         self.cal_top_px = px(cur_y);
-        add_rounded_rect(
+        add_floating_card(
+            look,
             gfx,
             &layers,
             px(PAD),
@@ -1137,8 +1148,7 @@ impl NotificationCenter {
             px(inner_w),
             px(cal_h),
             px(CARD_R),
-            pal.card_fill,
-            Some(pal.card_border),
+            s,
         )?;
 
         let now = Local::now();
@@ -1313,8 +1323,8 @@ impl NotificationCenter {
             px(title_w),
             px(btn_s),
             px(8.0),
-            pal.sub_card_fill,
-            Some(pal.card_border),
+            pal.pill_off,
+            None,
         )?;
         add_text_centered(
             gfx,
@@ -1466,7 +1476,7 @@ impl NotificationCenter {
                     } else if is_viewed {
                         (pal.row_active, Some(pal.accent_blue), pal.ink, 0.96)
                     } else {
-                        (pal.sub_card_fill, Some(pal.card_border), pal.ink, 0.88)
+                        (pal.pill_off, None, pal.ink, 0.88)
                     };
                     add_rounded_rect(
                         gfx,
@@ -1525,9 +1535,9 @@ impl NotificationCenter {
                     } else if is_viewed {
                         (pal.row_active, Some(pal.accent_blue), pal.ink, 0.96)
                     } else if !in_decade {
-                        (pal.sub_card_fill, Some(pal.card_border), pal.ink, 0.42)
+                        (pal.pill_off, None, pal.ink, 0.42)
                     } else {
-                        (pal.sub_card_fill, Some(pal.card_border), pal.ink, 0.90)
+                        (pal.pill_off, None, pal.ink, 0.90)
                     };
                     add_rounded_rect(
                         gfx,

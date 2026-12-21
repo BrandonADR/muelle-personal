@@ -27,11 +27,12 @@ use super::{
     window_of,
 };
 
-/// Reference short-side resolution (1080p) at which `Config::icon_size`
-/// renders 1:1 in physical pixels. Smaller and larger displays scale the
-/// dock proportionally so it keeps a consistent visual share of the screen
-/// across resolutions and Windows DPI settings.
-const REFERENCE_SCREEN_SHORT_SIDE: f32 = 1080.0;
+/// Reference short-side resolution (1440p / 2K) at which `Config::icon_size`
+/// and `Config::magnified_size` render 1:1 in physical pixels. Smaller and
+/// larger displays scale the dock and its hover magnification proportionally
+/// so it keeps a consistent visual share of the screen across resolutions and
+/// Windows DPI settings.
+const REFERENCE_SCREEN_SHORT_SIDE: f32 = 1440.0;
 
 pub(super) fn dock_scale(screen: RECT) -> f32 {
     let width = (screen.right - screen.left).max(1) as f32;
@@ -881,13 +882,13 @@ mod separator_tests {
             right: w,
             bottom: h,
         };
-        assert!((dock_scale(rect(1920, 1080)) - 1.0).abs() < 1e-4);
-        assert!((dock_scale(rect(1366, 768)) - (768.0 / 1080.0)).abs() < 1e-4);
-        assert!((dock_scale(rect(1280, 720)) - (720.0 / 1080.0)).abs() < 1e-4);
-        assert!((dock_scale(rect(2560, 1440)) - (1440.0 / 1080.0)).abs() < 1e-4);
-        assert!((dock_scale(rect(3840, 2160)) - 2.0).abs() < 1e-4);
-        // Portrait 1080x1920 uses its short side so the dock stays proportional.
-        assert!((dock_scale(rect(1080, 1920)) - 1.0).abs() < 1e-4);
+        assert!((dock_scale(rect(2560, 1440)) - 1.0).abs() < 1e-4);
+        assert!((dock_scale(rect(1920, 1080)) - (1080.0 / 1440.0)).abs() < 1e-4);
+        assert!((dock_scale(rect(1366, 768)) - (768.0 / 1440.0)).abs() < 1e-4);
+        assert!((dock_scale(rect(1280, 720)) - 0.5).abs() < 1e-4);
+        assert!((dock_scale(rect(3840, 2160)) - 1.5).abs() < 1e-4);
+        // Portrait 1440x2560 uses its short side so the dock stays proportional.
+        assert!((dock_scale(rect(1440, 2560)) - 1.0).abs() < 1e-4);
         // Extreme sizes clamp safely.
         assert_eq!(dock_scale(rect(320, 240)), 0.5);
         assert_eq!(dock_scale(rect(10000, 8000)), 4.0);
