@@ -188,6 +188,8 @@ const OSD_BRIGHTNESS_CHANGED: u32 = WM_APP + 18;
 const OSD_AUDIO_CHANGED: u32 = WM_APP + 19;
 /// Rapid horizontal mouse shake detected (see `App::sync_shake_cursor`).
 const CURSOR_SHAKE: u32 = WM_APP + 20;
+/// Windows toast notifications changed in `wpndatabase.db` (see `muelle_shell::notifications::Watch`).
+const NOTIFICATIONS_CHANGED: u32 = WM_APP + 21;
 /// Shows the dock's window anyway if that word never comes.
 const DOCK_MOVED_LIMIT: std::time::Duration = std::time::Duration::from_millis(400);
 const TASKBAR_PREFS_CHANGED: u32 = WM_APP + 10;
@@ -969,6 +971,8 @@ pub(crate) struct App {
     /// macOS-style glass Control Center panel.
     control_center: Option<crate::control_center::ControlCenter>,
     notification_center: Option<crate::notification_center::NotificationCenter>,
+    /// Watches Windows toast notifications for the top-right bell indicator.
+    notifications_watch: Option<muelle_shell::notifications::Watch>,
     tray_panel: Option<crate::tray_panel::TrayPanel>,
     battery_alert: Option<crate::battery_alert::BatteryAlert>,
     battery_tracker: crate::battery_alert::LowBatteryTracker,

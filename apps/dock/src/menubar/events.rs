@@ -694,8 +694,18 @@ impl MenuBar {
             library_selected: self.library_selected,
             held: self.held,
             picture: self.picture.as_ref().map(|(file, _)| file.clone()),
+            has_notifications: self.has_notifications,
         };
         self.apply_look(gfx, look)
+    }
+
+    /// Updates whether the top-right notification bell shows an unread dot.
+    pub fn set_has_notifications(&mut self, gfx: &Gfx, has: bool) -> Result<()> {
+        if self.has_notifications == has {
+            return Ok(());
+        }
+        self.has_notifications = has;
+        self.refresh(gfx)
     }
 
     /// Samples only while the monitor is on and the bar shows; a hidden or

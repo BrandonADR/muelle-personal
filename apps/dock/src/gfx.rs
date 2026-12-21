@@ -1585,6 +1585,82 @@ impl Gfx {
         })
     }
 
+    /// Notification bell icon for the menu bar. Draws a filled red indicator
+    /// circle at the top-right corner when `has_notifications` is true, and
+    /// just the plain bell when there are no unread notifications.
+    pub fn notifications_brush(
+        &self,
+        bell_glyph: char,
+        has_notifications: bool,
+        scale: f32,
+        ink: Ink,
+    ) -> Result<LabelBrush> {
+        let side = (18.0 * scale).round();
+        // SAFETY: The format lives for the drawing below.
+        let format = unsafe {
+            let format = self.dwrite.CreateTextFormat(
+                icon_font(),
+                None,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                15.0 * scale,
+                w!(""),
+            )?;
+            format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+            format
+        };
+        let brush = self.draw(side as u32, side as u32, |dc| {
+            let area = D2D_RECT_F {
+                left: 0.0,
+                top: 0.0,
+                right: side,
+                bottom: side,
+            };
+            // SAFETY: The brush, format and text live for each drawing call.
+            unsafe {
+                let ink_brush = dc.CreateSolidColorBrush(&ink.color(), None)?;
+                let mut units = [0u16; 2];
+                let text = bell_glyph.encode_utf16(&mut units);
+                dc.DrawText(
+                    text,
+                    &format,
+                    &area,
+                    &ink_brush,
+                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+                if has_notifications {
+                    let dot_color = match ink {
+                        Ink::Dark => rgb(1.0, 59.0 / 255.0, 48.0 / 255.0, 1.0),
+                        Ink::Light => rgb(1.0, 69.0 / 255.0, 58.0 / 255.0, 1.0),
+                    };
+                    let dot_brush = dc.CreateSolidColorBrush(&dot_color, None)?;
+                    let radius = (2.8 * scale).max(2.0);
+                    let inset = 0.8 * scale;
+                    dc.FillEllipse(
+                        &D2D1_ELLIPSE {
+                            point: Vector2 {
+                                X: side - radius - inset,
+                                Y: radius + inset,
+                            },
+                            radiusX: radius,
+                            radiusY: radius,
+                        },
+                        &dot_brush,
+                    );
+                }
+            }
+            Ok(())
+        })?;
+        Ok(LabelBrush {
+            brush,
+            width: side,
+            height: side,
+        })
+    }
+
     /// Wi-Fi icon filled to `bars` with faint fan background.
     /// If `has_internet` is false, an exclamation mark is drawn beside the Wi-Fi icon.
     pub fn wifi_brush(

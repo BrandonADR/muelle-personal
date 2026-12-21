@@ -255,13 +255,14 @@ impl App {
 
     fn refresh_dock_mirror(&mut self, index: usize, monitor: Monitor) -> Result<()> {
         let edge = self.position_on(monitor.screen);
+        let scale = super::rendering::dock_scale(monitor.screen);
         let key = StageKey {
             edge_gap: self.config.dock_edge_gap,
             window_gap: self.config.dock_window_gap,
             screen: monitor.screen,
             edge,
             top_inset: self.menu_bar_inset(monitor.screen, edge),
-            scale: monitor.scale,
+            scale,
             look: crate::appearance::current(),
             bin_full: self.bin_full,
             auto_hide: false,
@@ -283,7 +284,6 @@ impl App {
             return Ok(());
         }
 
-        let scale = monitor.scale;
         let max_scale = key.max_scale;
         let (gap, padding) = key.density.spacing();
         let edge_padding = indicator_edge_padding(scale, key.indicators);

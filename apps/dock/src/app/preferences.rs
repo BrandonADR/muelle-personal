@@ -505,6 +505,7 @@ impl App {
             }
         }
         self.sync_menu_bar_displays();
+        self.sync_notifications_watch();
         self.apply_edge_settings();
     }
 

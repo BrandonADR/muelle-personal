@@ -27,6 +27,19 @@ use super::{
     window_of,
 };
 
+/// Reference short-side resolution (1080p) at which `Config::icon_size`
+/// renders 1:1 in physical pixels. Smaller and larger displays scale the
+/// dock proportionally so it keeps a consistent visual share of the screen
+/// across resolutions and Windows DPI settings.
+const REFERENCE_SCREEN_SHORT_SIDE: f32 = 1080.0;
+
+pub(super) fn dock_scale(screen: RECT) -> f32 {
+    let width = (screen.right - screen.left).max(1) as f32;
+    let height = (screen.bottom - screen.top).max(1) as f32;
+    let short_side = width.min(height);
+    (short_side / REFERENCE_SCREEN_SHORT_SIDE).clamp(0.5, 4.0)
+}
+
 /// Minimum screen-edge padding needed for open-app indicator dots when enabled.
 pub(super) fn indicator_edge_padding(scale: f32, indicators: bool) -> f32 {
     if indicators {
@@ -223,13 +236,14 @@ impl App {
             self.refresh_display_ids();
         }
         let edge = self.position_on(monitor.screen);
+        let scale = dock_scale(monitor.screen);
         let key = StageKey {
             edge_gap: self.config.dock_edge_gap,
             window_gap: self.config.dock_window_gap,
             screen: monitor.screen,
             edge,
             top_inset: self.menu_bar_inset(monitor.screen, edge),
-            scale: monitor.scale,
+            scale,
             look: crate::appearance::current(),
             bin_full: self.bin_full,
             auto_hide: self.config.auto_hide,
@@ -273,7 +287,6 @@ impl App {
             self.close_folder_stack();
         }
 
-        let scale = monitor.scale;
         let max_scale = key.max_scale;
         let (gap, padding) = key.density.spacing();
         let edge_padding = indicator_edge_padding(scale, key.indicators);
@@ -855,5 +868,28 @@ mod separator_tests {
         assert_eq!(separator_at(&entries, &rects, 189.0, 12.0), Some(1));
         assert_eq!(separator_at(&entries, &rects, 212.0, 12.0), Some(1));
         assert_eq!(separator_at(&entries, &rects, 213.0, 12.0), None);
+    }
+
+    #[test]
+    fn dock_scale_is_proportional_to_screen_short_side() {
+        use super::dock_scale;
+        use windows::Win32::Foundation::RECT;
+
+        let rect = |w: i32, h: i32| RECT {
+            left: 0,
+            top: 0,
+            right: w,
+            bottom: h,
+        };
+        assert!((dock_scale(rect(1920, 1080)) - 1.0).abs() < 1e-4);
+        assert!((dock_scale(rect(1366, 768)) - (768.0 / 1080.0)).abs() < 1e-4);
+        assert!((dock_scale(rect(1280, 720)) - (720.0 / 1080.0)).abs() < 1e-4);
+        assert!((dock_scale(rect(2560, 1440)) - (1440.0 / 1080.0)).abs() < 1e-4);
+        assert!((dock_scale(rect(3840, 2160)) - 2.0).abs() < 1e-4);
+        // Portrait 1080x1920 uses its short side so the dock stays proportional.
+        assert!((dock_scale(rect(1080, 1920)) - 1.0).abs() < 1e-4);
+        // Extreme sizes clamp safely.
+        assert_eq!(dock_scale(rect(320, 240)), 0.5);
+        assert_eq!(dock_scale(rect(10000, 8000)), 4.0);
     }
 }

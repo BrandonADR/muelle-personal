@@ -500,7 +500,7 @@ fn state_path() -> std::path::PathBuf {
     muelle_config::default_path().with_file_name("notifications-state.json")
 }
 
-fn load_persisted_state() -> (i64, HashSet<i64>) {
+pub(crate) fn load_persisted_state() -> (i64, HashSet<i64>) {
     let Ok(text) = std::fs::read_to_string(state_path()) else {
         return (0, HashSet::new());
     };
@@ -511,6 +511,19 @@ fn load_persisted_state() -> (i64, HashSet<i64>) {
         state.cleared_before_unix,
         state.dismissed.into_iter().collect(),
     )
+}
+
+/// Returns whether any recent Windows toast notification is still unread/visible
+/// given the persisted cleared timestamp and dismissed IDs.
+#[must_use]
+pub(crate) fn has_unread_toasts(
+    toasts: &[(i64, i64)],
+    cleared_before_unix: i64,
+    dismissed: &HashSet<i64>,
+) -> bool {
+    toasts
+        .iter()
+        .any(|&(id, arrival)| !dismissed.contains(&id) && arrival > cleared_before_unix)
 }
 
 fn save_persisted_state(cleared_before_unix: i64, dismissed: &HashSet<i64>) {
@@ -703,6 +716,20 @@ impl NotificationCenter {
                 !self.dismissed.contains(&n.id) && n.arrival_unix_secs > self.cleared_before_unix
             })
             .collect()
+    }
+
+    pub fn has_visible_notifications(&self) -> bool {
+        !self.visible_notifs().is_empty()
+    }
+
+    pub fn filter_state(&self) -> (i64, &HashSet<i64>) {
+        (self.cleared_before_unix, &self.dismissed)
+    }
+
+    pub fn refresh_if_visible(&self) {
+        if self.visible {
+            self.spawn_read_notifications();
+        }
     }
 
     fn notif_card_height(&self) -> f32 {
@@ -1845,5 +1872,18 @@ mod tests {
         assert_eq!(grid[1], 2020);
         assert_eq!(grid[10], 2029);
         assert_eq!(grid[11], 2030);
+    }
+
+    #[test]
+    fn has_unread_toasts_respects_dismissed_and_cleared_timestamp() {
+        let mut dismissed = HashSet::new();
+        assert!(!has_unread_toasts(&[], 0, &dismissed));
+        assert!(has_unread_toasts(&[(1, 100)], 0, &dismissed));
+        // Cleared at or after arrival hides older toasts.
+        assert!(!has_unread_toasts(&[(1, 100)], 100, &dismissed));
+        assert!(has_unread_toasts(&[(1, 100), (2, 101)], 100, &dismissed));
+        // Dismissing the newer toast clears the indicator again.
+        dismissed.insert(2);
+        assert!(!has_unread_toasts(&[(1, 100), (2, 101)], 100, &dismissed));
     }
 }

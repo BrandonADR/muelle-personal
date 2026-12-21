@@ -173,6 +173,7 @@ impl MenuBar {
                 clock_seconds: false,
             },
             widgets,
+            has_notifications: false,
             clock_target: None,
             usage: usage_enabled.then(|| UsageMonitor::new(hwnd.0 as isize, USAGE_CHANGED)),
             usage_anchors: Vec::new(),

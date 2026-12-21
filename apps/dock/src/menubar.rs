@@ -398,6 +398,8 @@ struct Look {
     held: Option<Action>,
     /// The file of the user's picture, while one is loaded.
     picture: Option<String>,
+    /// Whether there are unread Windows toast notifications for the bell indicator.
+    has_notifications: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -879,6 +881,8 @@ pub struct MenuBar {
     bounds: RECT,
     status: Status,
     widgets: MenuBarWidgets,
+    /// Whether there are unread Windows toast notifications for the bell indicator.
+    has_notifications: bool,
     /// What the clock opens (`Config::menu_bar_clock_target`). Not drawn, so
     /// it lives outside `widgets` and changing it redraws nothing.
     clock_target: Option<String>,

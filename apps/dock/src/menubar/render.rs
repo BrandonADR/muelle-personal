@@ -341,7 +341,15 @@ impl MenuBar {
         let mut items: Vec<(LabelBrush, Action)> = Vec::new();
         // The notification bell, when chosen, takes the very end of the bar.
         if look.widgets.notifications {
-            items.push((tall(glyph::NOTIFICATIONS)?, Action::Notifications));
+            items.push((
+                gfx.notifications_brush(
+                    glyph::NOTIFICATIONS,
+                    look.has_notifications,
+                    size * 0.87,
+                    ink,
+                )?,
+                Action::Notifications,
+            ));
         }
         items.push((
             gfx.text_brush(

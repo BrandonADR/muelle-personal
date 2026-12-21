@@ -318,10 +318,7 @@ impl App {
                 behind: lowest_z_order(Some(mirror.visual), bar),
             });
         }
-        let scale = monitor_at(rect_center(screen)).map_or_else(
-            || self.stage.as_ref().map_or(1.0, |stage| stage.scale),
-            |monitor| monitor.scale,
-        );
+        let scale = super::rendering::dock_scale(screen);
         let icon_px = self.config.icon_size as f32 * scale;
         Some(FlightTarget {
             slot: edge_fallback_slot(screen, self.position_on(screen), icon_px, aspect),

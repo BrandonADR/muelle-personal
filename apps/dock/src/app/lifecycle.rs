@@ -378,6 +378,7 @@ pub fn run() -> Result<()> {
             osd_last_volume: None,
             control_center: None,
             notification_center: None,
+            notifications_watch: None,
             tray_panel: None,
             battery_alert: None,
             battery_tracker: crate::battery_alert::LowBatteryTracker::default(),

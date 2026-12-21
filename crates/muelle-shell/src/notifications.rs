@@ -4,10 +4,16 @@
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
+use std::sync::{
+    Arc, Mutex, PoisonError,
+    mpsc::{self, RecvTimeoutError},
+};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use windows::{
     Win32::{
-        Foundation::{CloseHandle, FreeLibrary, HWND, LPARAM},
+        Foundation::{CloseHandle, FreeLibrary, HWND, LPARAM, WPARAM},
         System::{
             Com::{
                 CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
@@ -26,8 +32,8 @@ use windows::{
             },
             WindowsAndMessaging::{
                 ASFW_ANY, AllowSetForegroundWindow, EnumWindows, GetWindowTextW,
-                GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_RESTORE, SW_SHOWNORMAL,
-                SetForegroundWindow, ShowWindow,
+                GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW, SW_RESTORE,
+                SW_SHOWNORMAL, SetForegroundWindow, ShowWindow,
             },
         },
     },
@@ -445,6 +451,193 @@ pub fn list_recent(limit: usize) -> Vec<ToastNotification> {
 
     unsafe {
         (sql.close_v2)(db);
+    }
+    out
+}
+
+/// How often `Watch` checks `PRAGMA data_version` on Windows' notification DB.
+const WATCH_CHECK_EVERY: Duration = Duration::from_secs(1);
+
+/// Lightweight background watcher for Windows toast notifications in
+/// `wpndatabase.db`. Polls only `PRAGMA data_version` once per second and
+/// reads recent toast `(id, arrival_unix_secs)` pairs only when the DB changes.
+pub struct Watch {
+    toasts: Arc<Mutex<Vec<(i64, i64)>>>,
+    stop: Option<mpsc::Sender<()>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Watch {
+    /// Starts watching `wpndatabase.db` and posts `message` to `window`
+    /// whenever the recent toast list changes. Returns `None` if unavailable.
+    #[must_use]
+    pub fn start(window: HWND, message: u32) -> Option<Self> {
+        let path = db_path()?;
+        let toasts = Arc::new(Mutex::new(Vec::new()));
+        let shared = Arc::clone(&toasts);
+        let (stop, stopped) = mpsc::channel();
+        let (ready, opened) = mpsc::channel();
+        let window = window.0 as isize;
+        let thread = thread::Builder::new()
+            .name("muelle-notifs".into())
+            .spawn(move || {
+                crate::power::set_thread_efficiency(true);
+                let Some(sql) = WinSqlite::load() else {
+                    let _ = ready.send(false);
+                    return;
+                };
+                let uri = format!("file:{}?mode=ro", path.to_string_lossy().replace('\\', "/"));
+                let Ok(c_uri) = CString::new(uri) else {
+                    let _ = ready.send(false);
+                    return;
+                };
+                let mut db: *mut c_void = std::ptr::null_mut();
+                // SAFETY: Standard read-only SQLite open on Windows' notification DB.
+                let rc = unsafe {
+                    (sql.open_v2)(
+                        c_uri.as_ptr(),
+                        &mut db,
+                        SQLITE_OPEN_READONLY | SQLITE_OPEN_URI,
+                        std::ptr::null(),
+                    )
+                };
+                if rc != SQLITE_OK || db.is_null() {
+                    if !db.is_null() {
+                        unsafe {
+                            (sql.close_v2)(db);
+                        }
+                    }
+                    let _ = ready.send(false);
+                    return;
+                }
+                unsafe {
+                    (sql.busy_timeout)(db, 250);
+                }
+                let _ = ready.send(true);
+                let mut version = None;
+                let mut initialized = false;
+                loop {
+                    let now = query_data_version(&sql, db);
+                    if !initialized || (now.is_some() && now != version) {
+                        initialized = true;
+                        version = now;
+                        let read = query_recent_toast_ids(&sql, db, 25);
+                        let mut current = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                        if *current != read {
+                            *current = read;
+                            drop(current);
+                            // SAFETY: Posts a scalar notification to the owner window.
+                            unsafe {
+                                let _ = PostMessageW(
+                                    Some(HWND(window as *mut _)),
+                                    message,
+                                    WPARAM(0),
+                                    LPARAM(0),
+                                );
+                            }
+                        }
+                    }
+                    match stopped.recv_timeout(WATCH_CHECK_EVERY) {
+                        Err(RecvTimeoutError::Timeout) => {}
+                        Ok(()) | Err(RecvTimeoutError::Disconnected) => break,
+                    }
+                }
+                unsafe {
+                    (sql.close_v2)(db);
+                }
+            })
+            .ok()?;
+        if !opened.recv().unwrap_or(false) {
+            let _ = thread.join();
+            return None;
+        }
+        Some(Self {
+            toasts,
+            stop: Some(stop),
+            thread: Some(thread),
+        })
+    }
+
+    /// Returns the most recently observed toast `(id, arrival_unix_secs)` pairs.
+    #[must_use]
+    pub fn toasts(&self) -> Vec<(i64, i64)> {
+        self.toasts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        self.stop.take();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn query_data_version(sql: &WinSqlite, db: *mut c_void) -> Option<i64> {
+    let query = CString::new("PRAGMA data_version").ok()?;
+    let mut stmt: *mut c_void = std::ptr::null_mut();
+    // SAFETY: Valid SQLite connection and null-terminated query string.
+    let rc = unsafe { (sql.prepare_v2)(db, query.as_ptr(), -1, &mut stmt, std::ptr::null_mut()) };
+    if rc != SQLITE_OK || stmt.is_null() {
+        return None;
+    }
+    let version = unsafe {
+        let step = (sql.step)(stmt);
+        let value = (step == SQLITE_ROW).then(|| (sql.column_int64)(stmt, 0));
+        (sql.finalize)(stmt);
+        value
+    };
+    version
+}
+
+fn query_recent_toast_ids(sql: &WinSqlite, db: *mut c_void, limit: usize) -> Vec<(i64, i64)> {
+    let query = format!(
+        "SELECT n.Id, n.Payload, n.ArrivalTime \
+         FROM Notification n \
+         WHERE n.Type = 'toast' AND n.Payload IS NOT NULL \
+         ORDER BY n.ArrivalTime DESC \
+         LIMIT {}",
+        limit.clamp(1, 50)
+    );
+    let Ok(c_query) = CString::new(query) else {
+        return Vec::new();
+    };
+    let mut stmt: *mut c_void = std::ptr::null_mut();
+    // SAFETY: Valid SQLite connection and null-terminated query string.
+    let prep =
+        unsafe { (sql.prepare_v2)(db, c_query.as_ptr(), -1, &mut stmt, std::ptr::null_mut()) };
+    let mut out = Vec::new();
+    if prep == SQLITE_OK && !stmt.is_null() {
+        loop {
+            let step = unsafe { (sql.step)(stmt) };
+            if step != SQLITE_ROW {
+                break;
+            }
+            let id = unsafe { (sql.column_int64)(stmt, 0) };
+            let payload = unsafe {
+                let ptr = (sql.column_blob)(stmt, 1);
+                let len = (sql.column_bytes)(stmt, 1).max(0) as usize;
+                if ptr.is_null() || len == 0 {
+                    String::new()
+                } else {
+                    let bytes = std::slice::from_raw_parts(ptr, len);
+                    String::from_utf8_lossy(bytes).into_owned()
+                }
+            };
+            let arrival_ft = unsafe { (sql.column_int64)(stmt, 2) };
+            let (title, body) = parse_toast_xml(&payload);
+            if title.is_empty() && body.is_empty() {
+                continue;
+            }
+            out.push((id, filetime_to_unix_secs(arrival_ft)));
+        }
+        unsafe {
+            (sql.finalize)(stmt);
+        }
     }
     out
 }

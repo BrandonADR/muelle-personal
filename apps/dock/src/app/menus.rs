@@ -653,6 +653,10 @@ impl App {
     pub(super) fn notification_center_press(&mut self, x: f32, y: f32) -> Result<()> {
         if let Some(nc) = self.notification_center.as_mut() {
             nc.on_press(&self.gfx, x, y)?;
+            let has_notifs = nc.has_visible_notifications();
+            if let Some(bar) = self.menubar.as_mut() {
+                let _ = bar.set_has_notifications(&self.gfx, has_notifs);
+            }
         }
         Ok(())
     }
@@ -667,6 +671,52 @@ impl App {
     pub(super) fn notification_center_refresh_async(&mut self) -> Result<()> {
         if let Some(nc) = self.notification_center.as_mut() {
             nc.apply_async_notifications(&self.gfx)?;
+            let has_notifs = nc.has_visible_notifications();
+            if let Some(bar) = self.menubar.as_mut() {
+                let _ = bar.set_has_notifications(&self.gfx, has_notifs);
+            }
+        }
+        Ok(())
+    }
+
+    /// Starts or stops the background Windows toast watcher for the menu bar bell.
+    pub(super) fn sync_notifications_watch(&mut self) {
+        let wanted = !cfg!(test) && self.config.menu_bar && self.config.menu_bar_notifications;
+        if wanted {
+            if self.notifications_watch.is_none() {
+                self.notifications_watch = muelle_shell::notifications::Watch::start(
+                    self.input,
+                    super::NOTIFICATIONS_CHANGED,
+                );
+            }
+            let _ = self.notifications_changed();
+        } else {
+            self.notifications_watch = None;
+            if let Some(bar) = self.menubar.as_mut() {
+                let _ = bar.set_has_notifications(&self.gfx, false);
+            }
+        }
+    }
+
+    /// Recomputes whether unread Windows toast notifications exist and updates
+    /// the top-right bell indicator (and open Notification Center if visible).
+    pub(super) fn notifications_changed(&mut self) -> Result<()> {
+        let Some(watch) = &self.notifications_watch else {
+            return Ok(());
+        };
+        let toasts = watch.toasts();
+        let has_notifs = if let Some(nc) = &self.notification_center {
+            let (cleared_before, dismissed) = nc.filter_state();
+            crate::notification_center::has_unread_toasts(&toasts, cleared_before, dismissed)
+        } else {
+            let (cleared_before, dismissed) = crate::notification_center::load_persisted_state();
+            crate::notification_center::has_unread_toasts(&toasts, cleared_before, &dismissed)
+        };
+        if let Some(bar) = self.menubar.as_mut() {
+            bar.set_has_notifications(&self.gfx, has_notifs)?;
+        }
+        if let Some(nc) = &self.notification_center {
+            nc.refresh_if_visible();
         }
         Ok(())
     }
