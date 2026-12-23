@@ -281,8 +281,9 @@ fn glass_materials_build_bounded_backdrop_layers_only_when_windows_allows_them()
                             (DockEdge::Right, v2(0.0, 0.0), v2(1.0, 0.0)),
                         ] {
                             let fills = theme.fills_on(&gfx, edge)?;
-                            let coating =
-                                fills[coating_index].cast::<CompositionLinearGradientBrush>()?;
+                            let coating = fills[coating_index]
+                                .0
+                                .cast::<CompositionLinearGradientBrush>()?;
                             assert_eq!((coating.StartPoint()?, coating.EndPoint()?), (start, end));
                         }
                     }

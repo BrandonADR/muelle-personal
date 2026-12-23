@@ -585,13 +585,12 @@ fn query_data_version(sql: &WinSqlite, db: *mut c_void) -> Option<i64> {
     if rc != SQLITE_OK || stmt.is_null() {
         return None;
     }
-    let version = unsafe {
+    unsafe {
         let step = (sql.step)(stmt);
         let value = (step == SQLITE_ROW).then(|| (sql.column_int64)(stmt, 0));
         (sql.finalize)(stmt);
         value
-    };
-    version
+    }
 }
 
 fn query_recent_toast_ids(sql: &WinSqlite, db: *mut c_void, limit: usize) -> Vec<(i64, i64)> {

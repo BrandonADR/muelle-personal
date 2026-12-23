@@ -80,6 +80,7 @@ fn mount(app: &mut App, edge: DockEdge) -> Result<(POINT, POINT)> {
             top_inset: 0,
             scale: 1.0,
             look,
+            dock_blur: app.config.dock_blur,
             bin_full: false,
             auto_hide: app.config.auto_hide,
             smart_hide: app.config.smart_hide,

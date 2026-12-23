@@ -270,10 +270,6 @@ fn calendar_grid(year: i32, month: u32) -> [NaiveDate; 42] {
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "DirectComposition rounded rectangle helper takes geometry and brush parameters"
-)]
-#[expect(
-    clippy::too_many_arguments,
     reason = "Places an independent floating glass card using the active Dock appearance"
 )]
 fn add_floating_card(
@@ -306,6 +302,10 @@ fn add_floating_card(
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "DirectComposition rounded rectangle helper takes geometry and brush parameters"
+)]
 fn add_rounded_rect(
     gfx: &Gfx,
     layers: &VisualCollection,
