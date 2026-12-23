@@ -6,10 +6,12 @@ copies the section of the version being published into the GitHub release.
 Cada versión lista sus cambios en inglés y en español. El flujo de publicación
 copia la sección de la versión que se publica a la release de GitHub.
 
-## [Unreleased]
+## [0.1.40]
 
 ### English
 
+- Point automatic updates and release metadata to `BrandonADR/muelle-personal`
+  with a dedicated updater signing key.
 - Start opens on the display whose dock it was clicked on, centred above the
   dock, instead of always on the main display. An auto-hiding dock comes out
   with Start on Start's display, whatever opened it, and stays out while it is
@@ -18,6 +20,8 @@ copia la sección de la versión que se publica a la release de GitHub.
 
 ### Español
 
+- Las actualizaciones automáticas y metadatos de release apuntan a
+  `BrandonADR/muelle-personal` con una clave propia de firma del actualizador.
 - Inicio se abre en la pantalla del dock donde se pulsó, centrado sobre el
   dock, en vez de siempre en la pantalla principal. Un dock que se oculta solo
   aparece con Inicio en su pantalla, lo abra lo que lo abra, y se queda a la
