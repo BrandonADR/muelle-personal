@@ -2311,7 +2311,17 @@ impl ControlCenter {
     ) -> Result<()> {
         let s = self.scale;
         let px = |v: f32| (v * s).round();
-        add_floating_card(look, gfx, layers, px(x), px(y), px(w), px(h), px(h / 2.0), s)?;
+        add_floating_card(
+            look,
+            gfx,
+            layers,
+            px(x),
+            px(y),
+            px(w),
+            px(h),
+            px(h / 2.0),
+            s,
+        )?;
         let circle = 34.0;
         let cx = x + 10.0;
         let cy = y + (h - circle) / 2.0;
@@ -2416,7 +2426,17 @@ impl ControlCenter {
     ) -> Result<()> {
         let s = self.scale;
         let px = |v: f32| (v * s).round();
-        add_floating_card(look, gfx, layers, px(x), px(y), px(w), px(h), px(h / 2.0), s)?;
+        add_floating_card(
+            look,
+            gfx,
+            layers,
+            px(x),
+            px(y),
+            px(w),
+            px(h),
+            px(h / 2.0),
+            s,
+        )?;
         let circle = 30.0;
         let cx = x + 10.0;
         let cy = y + (h - circle) / 2.0;
