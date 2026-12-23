@@ -171,6 +171,48 @@ enum Action {
     OpenSettings,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct DockMetrics {
+    icon_size: u32,
+    edge_gap: u32,
+    padding: f32,
+    indicators: bool,
+}
+
+impl DockMetrics {
+    fn from_config(config: &Config) -> Self {
+        let (_, padding) = config.dock_density.spacing();
+        Self {
+            icon_size: config.icon_size,
+            edge_gap: config.dock_edge_gap,
+            padding,
+            indicators: config.show_indicators,
+        }
+    }
+
+    /// Physical pixel distance from the screen edge to the dock's inner edge,
+    /// using the exact same `dock_scale` formula as `apps/dock/src/app/rendering.rs`
+    /// so the Start Menu keeps a consistent gap across all resolutions.
+    fn outer_px(self, monitor: RECT) -> i32 {
+        const REFERENCE_SCREEN_SHORT_SIDE: f32 = 1440.0;
+        let width = (monitor.right - monitor.left).max(1) as f32;
+        let height = (monitor.bottom - monitor.top).max(1) as f32;
+        let dock_scale = (width.min(height) / REFERENCE_SCREEN_SHORT_SIDE).clamp(0.5, 4.0);
+        let icon = self.icon_size as f32 * dock_scale;
+        let pad = self.padding * dock_scale;
+        let edge_pad = if self.indicators {
+            let dot = (4.0 * dock_scale).round().max(3.0);
+            let margin = (2.0 * dock_scale).round().max(1.0);
+            (3.0 * dock_scale + dot + margin).max(pad)
+        } else {
+            pad
+        };
+        let dock_depth = (icon + pad + edge_pad).ceil();
+        let edge_gap = (self.edge_gap as f32 * dock_scale).round();
+        (dock_depth + edge_gap).round() as i32
+    }
+}
+
 struct App {
     window: HWND,
     config: SearchConfig,
@@ -213,9 +255,9 @@ struct App {
     start_views: Receiver<launch::StartView>,
     /// The dock's pinned apps, suggested to the launcher.
     dock_pins: Vec<String>,
-    /// Where the dock sits and how much logical room it takes when floating.
+    /// Where the dock sits and its visual metrics for consistent panel spacing.
     dock_position: DockPosition,
-    dock_clearance: f32,
+    dock_metrics: DockMetrics,
     /// The dock's process, whose windows stay above the launcher.
     dock: u32,
 
@@ -384,9 +426,9 @@ fn install(window: HWND, config: Config, config_path: PathBuf, dock: u32) -> Res
     let strings = strings::for_language(config.language);
     let appearance = config.appearance;
     let tiles = chosen_tiles(&config);
+    let dock_metrics = DockMetrics::from_config(&config);
     let dock_pins = config.pinned;
     let dock_position = config.dock_position;
-    let dock_clearance = (config.icon_size + config.dock_edge_gap + 28) as f32;
     let config = config.search;
     let look = look(&config, appearance, tiles);
     let history_path = config_path.with_file_name("search-history.tsv");
@@ -421,7 +463,7 @@ fn install(window: HWND, config: Config, config_path: PathBuf, dock: u32) -> Res
         start_views,
         dock_pins,
         dock_position,
-        dock_clearance,
+        dock_metrics,
         dock,
         apps: index::settings(strings),
         files: Vec::new(),
@@ -571,8 +613,7 @@ fn init_window_style(window: HWND) -> bool {
     unsafe {
         // Windows' own fade would run over the launcher's.
         set(window, DWMWA_TRANSITIONS_FORCEDISABLED, BOOL::from(true));
-        // The renderer rounds the corners and draws the edge itself.
-        set(window, DWMWA_TRANSITIONS_FORCEDISABLED, BOOL::from(true));
+        // The renderer rounds the corners and draws no native border.
         set(window, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND);
         // DWMWA_COLOR_NONE
         set(window, DWMWA_BORDER_COLOR, 0xffff_fffe_u32);
@@ -624,9 +665,9 @@ impl App {
         self.strings = strings;
         self.appearance = config.appearance;
         self.tiles = chosen_tiles(&config);
+        self.dock_metrics = DockMetrics::from_config(&config);
         self.dock_pins = config.pinned;
         self.dock_position = config.dock_position;
-        self.dock_clearance = (config.icon_size + config.dock_edge_gap + 28) as f32;
         self.config = config.search;
         self.sync_hotkey();
         if language_changed {
@@ -998,40 +1039,36 @@ impl App {
         }
         let screen_width = (work.right - work.left) as f32 / self.scale;
         if panel {
-            const GAP: f32 = 12.0;
+            // Fixed standard separation between the dock's inner edge and the
+            // Start Menu panel across all monitor resolutions and DPIs.
+            const DOCK_GAP: f32 = 8.0;
             const MENU_BAR_CLEARANCE: f32 = 34.0;
-            let work_h = (work.bottom - work.top) as f32 / self.scale;
-            let extra_top = if info.rcWork.top <= info.rcMonitor.top {
-                MENU_BAR_CLEARANCE
+            let mon = info.rcMonitor;
+            let mon_w = (mon.right - mon.left) as f32 / self.scale;
+            let mon_h = (mon.bottom - mon.top) as f32 / self.scale;
+            let dock_px = self.dock_metrics.outer_px(mon);
+            let dock_logical = dock_px as f32 / self.scale;
+            let extra_top = MENU_BAR_CLEARANCE;
+            let extra_bottom = if self.dock_position == DockPosition::Bottom {
+                dock_logical
             } else {
                 0.0
             };
-            let extra_bottom = if self.dock_position == DockPosition::Bottom
-                && info.rcWork.bottom >= info.rcMonitor.bottom
-            {
-                self.dock_clearance
+            let extra_left = if self.dock_position == DockPosition::Left {
+                dock_logical
             } else {
                 0.0
             };
-            let extra_left = if self.dock_position == DockPosition::Left
-                && info.rcWork.left <= info.rcMonitor.left
-            {
-                self.dock_clearance
+            let extra_right = if self.dock_position == DockPosition::Right {
+                dock_logical
             } else {
                 0.0
             };
-            let extra_right = if self.dock_position == DockPosition::Right
-                && info.rcWork.right >= info.rcMonitor.right
-            {
-                self.dock_clearance
-            } else {
-                0.0
-            };
-            let avail_w = (screen_width - extra_left - extra_right - 2.0 * GAP).max(360.0);
-            let avail_h = (work_h - extra_top - extra_bottom - 2.0 * GAP).max(380.0);
+            let avail_w = (mon_w - extra_left - extra_right - 2.0 * DOCK_GAP).max(360.0);
+            let avail_h = (mon_h - extra_top - extra_bottom - 2.0 * DOCK_GAP).max(380.0);
             let (panel_w, panel_h) = crate::launchpad::panel_dimensions(
-                screen_width,
-                (work_h - extra_top).max(380.0),
+                mon_w,
+                (mon_h - extra_top).max(380.0),
                 avail_w,
                 avail_h,
             );
@@ -1045,23 +1082,23 @@ impl App {
             self.open_launch(panel_w, panel_h, true);
             let px_w = (panel_w * self.scale).round() as i32;
             let px_h = (panel_h * self.scale).round() as i32;
-            let gap = (GAP * self.scale).round() as i32;
-            let top_min = work.top + (extra_top * self.scale).round() as i32 + gap;
+            let gap = (DOCK_GAP * self.scale).round() as i32;
+            let top_min = mon.top + (extra_top * self.scale).round() as i32 + gap;
             let (left, top) = match self.dock_position {
                 DockPosition::Bottom => {
-                    let left = work.left + (work.right - work.left - px_w) / 2;
-                    let bottom = work.bottom - (extra_bottom * self.scale).round() as i32 - gap;
+                    let left = mon.left + (mon.right - mon.left - px_w) / 2;
+                    let bottom = mon.bottom - dock_px - gap;
                     (left, (bottom - px_h).max(top_min))
                 }
                 DockPosition::Left => {
-                    let left = work.left + (extra_left * self.scale).round() as i32 + gap;
-                    let top = work.top + (work.bottom - work.top - px_h) / 2;
+                    let left = mon.left + dock_px + gap;
+                    let top = mon.top + (mon.bottom - mon.top - px_h) / 2;
                     (left, top.max(top_min))
                 }
                 DockPosition::Right => {
-                    let right = work.right - (extra_right * self.scale).round() as i32 - gap;
-                    let left = (right - px_w).max(work.left + gap);
-                    let top = work.top + (work.bottom - work.top - px_h) / 2;
+                    let right = mon.right - dock_px - gap;
+                    let left = (right - px_w).max(mon.left + gap);
+                    let top = mon.top + (mon.bottom - mon.top - px_h) / 2;
                     (left, top.max(top_min))
                 }
             };
@@ -1441,6 +1478,9 @@ fn show(window: HWND, launcher: bool) {
     with_app(|app| {
         app.leaving = false;
         app.renderer.reset_pages(slides);
+        if app.look.glass.has_backdrop() {
+            app.renderer.refresh_backdrop();
+        }
         app.paint();
         app.renderer.settle(!animate);
     });
@@ -1629,6 +1669,8 @@ fn reload(window: HWND) {
         app.config_stamp = stamp;
         let same = config.search == app.config
             && config.appearance == app.appearance
+            && config.dock_position == app.dock_position
+            && DockMetrics::from_config(&config) == app.dock_metrics
             && chosen_tiles(&config) == app.tiles
             && std::ptr::eq(strings::for_language(config.language), app.strings)
             && app.hotkey.is_some() == app.config.spotlight();

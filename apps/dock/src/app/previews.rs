@@ -196,6 +196,11 @@ impl App {
         if windows.is_empty() {
             return Ok(());
         }
+        let preview_scale = muelle_shell::system::monitor_at(POINT {
+            x: stage.key.screen.left + 8,
+            y: stage.key.screen.top + 8,
+        })
+        .map_or(1.0, |m| m.scale);
         self.preview = Some(MultiWindowView::show(
             &self.gfx,
             candidate,
@@ -205,7 +210,7 @@ impl App {
                 screen: stage.key.screen,
                 edge: stage.frame.edge,
             },
-            stage.scale,
+            preview_scale,
             Theme::new(stage.key.look),
         )?);
         // The view owns its animation and dismissal timer while it is open.

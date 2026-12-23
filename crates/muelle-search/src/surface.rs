@@ -226,6 +226,14 @@ impl Surface {
         self.base.draw((width, height), scale, paint)
     }
 
+    /// Rebinds the DWM host backdrop brush so a stale brush after hiding or
+    /// theme/wallpaper changes blurs the live desktop on both Win10 and Win11.
+    pub fn refresh_backdrop(&self) -> Result<()> {
+        let compositor = self.root.Compositor()?;
+        self.backdrop
+            .SetBrush(&compositor.CreateHostBackdropBrush()?)
+    }
+
     /// Keeps the picture of the page showing, so another can be drawn beside
     /// it and slid in.
     pub fn turn_page(&self) {

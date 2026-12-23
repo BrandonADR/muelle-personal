@@ -246,6 +246,7 @@ impl App {
             top_inset: self.menu_bar_inset(monitor.screen, edge),
             scale,
             look: crate::appearance::current(),
+            dock_blur: self.config.dock_blur,
             bin_full: self.bin_full,
             auto_hide: self.config.auto_hide,
             smart_hide: self.config.smart_hide,
@@ -299,7 +300,7 @@ impl App {
         }
         .scaled(scale);
         metrics.edge_padding = edge_padding;
-        let theme = Theme::new(key.look);
+        let theme = Theme::new(key.look).with_dock_blur(key.dock_blur);
         let px = |logical: f32| (logical * scale).round();
         let screen = monitor.screen;
         let screen_width = (screen.right - screen.left) as f32;

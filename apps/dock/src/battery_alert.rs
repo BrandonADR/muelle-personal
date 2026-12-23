@@ -390,6 +390,17 @@ impl BatteryAlert {
         })
     }
 
+    pub fn is_visible(&self) -> bool {
+        self.visible
+    }
+
+    pub fn refresh(&mut self, gfx: &Gfx) -> Result<()> {
+        if self.visible {
+            self.render(gfx)?;
+        }
+        Ok(())
+    }
+
     pub fn show(
         &mut self,
         gfx: &Gfx,
@@ -483,6 +494,9 @@ impl BatteryAlert {
         let h = px(BANNER_H);
         let r = px(BANNER_R);
         let look = appearance::current();
+        if look.glass.has_backdrop() && muelle_shell::system::is_windows_11() {
+            let _ = muelle_shell::system::enable_host_backdrop(self.hwnd.0 as isize);
+        }
         let pal = palette(look, self.critical);
 
         self.hits.clear();

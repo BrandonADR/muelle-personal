@@ -1,7 +1,6 @@
 //! Draws the full-screen launcher.
 
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
-use windows::Win32::Graphics::Direct2D::D2D1_ROUNDED_RECT;
 use windows::core::Result;
 use windows_numerics::Matrix3x2;
 
@@ -61,8 +60,7 @@ impl Painter<'_> {
             // SAFETY: Drawing on the surface of the frame in progress.
             unsafe { self.target.surface.Clear(Some(&color(0, 0, 0, 0.0))) };
             let panel = rect(0.0, 0.0, launch.width, launch.height);
-            self.fill(panel, self.look.corners, self.palette.background);
-            self.outline_rim(panel, self.look.corners);
+            self.draw_glass_surface(panel, self.look.corners);
         } else {
             let alpha = if self.look.glass.is_translucent() {
                 0.72
@@ -237,7 +235,6 @@ impl Painter<'_> {
     /// The empty search field.
     fn draw_pill(&self, view: &View, area: Area) {
         self.fill(of(area), area.height / 2.0, self.palette.chip);
-        self.outline(of(area), area.height / 2.0);
         let (left, top, bottom) = (area.left, area.top, area.top + area.height);
         self.text(
             "\u{E721}",
@@ -314,7 +311,6 @@ impl Painter<'_> {
                 icon.bottom + pad,
             );
             self.fill(around, corner, self.palette.chip);
-            self.outline(around, corner);
         }
         if !held && !self.draw_tile(&launchpad::large(&app.target), icon)? {
             self.fill(
@@ -403,42 +399,6 @@ impl Painter<'_> {
         Ok(())
     }
 
-    fn outline(&self, area: D2D_RECT_F, radius: f32) {
-        // SAFETY: As in `draw_launchpad`.
-        unsafe {
-            self.target.brush.SetColor(&self.palette.line);
-            let rounded = D2D1_ROUNDED_RECT {
-                rect: area,
-                radiusX: radius,
-                radiusY: radius,
-            };
-            self.target
-                .surface
-                .DrawRoundedRectangle(&rounded, &self.target.brush, 1.0, None);
-        }
-    }
-
-    fn outline_rim(&self, area: D2D_RECT_F, radius: f32) {
-        // SAFETY: As in `draw_launchpad`.
-        unsafe {
-            self.target.brush.SetColor(&self.palette.rim);
-            let inset = rect(
-                area.left + 0.5,
-                area.top + 0.5,
-                area.right - 0.5,
-                area.bottom - 0.5,
-            );
-            let rounded = D2D1_ROUNDED_RECT {
-                rect: inset,
-                radiusX: radius,
-                radiusY: radius,
-            };
-            self.target
-                .surface
-                .DrawRoundedRectangle(&rounded, &self.target.brush, 1.0, None);
-        }
-    }
-
     /// The results of a search, in the shape of the search window.
     fn draw_results(
         &mut self,
@@ -469,7 +429,6 @@ impl Painter<'_> {
         let mut behind = self.palette.background;
         behind.a = behind.a.max(0.9);
         self.fill(panel, PANEL_CORNER, behind);
-        self.outline(panel, PANEL_CORNER);
         let drawn = self.draw_contents(view, chip_areas);
         // SAFETY: As above.
         unsafe { self.target.surface.SetTransform(&before) };
@@ -485,7 +444,6 @@ impl Painter<'_> {
         let mut behind = self.palette.background;
         behind.a = 0.97;
         self.fill(area, 14.0, behind);
-        self.outline(area, 14.0);
         for (index, choice) in popup.items.iter().enumerate() {
             let row = popup.row(index, width, height);
             let hovered = popup.hovered == Some(index);

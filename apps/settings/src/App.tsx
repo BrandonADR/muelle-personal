@@ -20,6 +20,7 @@ import {
   type WindowsPreferences,
   type WindowPreviews,
   ICON_SIZE,
+  DOCK_BLUR,
   DOCK_EDGE_GAP,
   DOCK_WINDOW_GAP,
   USAGE_SPACING,
@@ -562,6 +563,16 @@ export function App() {
                   onChange={(appearance) => update({ appearance })}
                 />
                 <p className="card-note row-hint">{ownMenuBarTheme ? t.themeDockHint : t.themeHint}</p>
+                <Row label={t.dockBlur} hint={t.dockBlurHint}>
+                  <Slider
+                    label={t.dockBlur}
+                    value={config.dockBlur ?? 100}
+                    min={DOCK_BLUR.min}
+                    max={DOCK_BLUR.max}
+                    unit="%"
+                    onChange={(dockBlur) => update({ dockBlur })}
+                  />
+                </Row>
                 <Row icon={<SettingIcon name="menu" />} label={t.menuBarThemeSame} hint={t.menuBarThemeSameHint}>
                   <Toggle
                     label={t.menuBarThemeSame}

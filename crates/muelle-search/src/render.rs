@@ -7,12 +7,13 @@ use muelle_shell::system::icon_font;
 use windows::System::DispatcherQueueController;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
+    D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_GRADIENT_STOP,
+    D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_BITMAP_PROPERTIES, D2D1_DRAW_TEXT_OPTIONS_CLIP,
-    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_ROUNDED_RECT, ID2D1Bitmap, ID2D1DeviceContext,
-    ID2D1RenderTarget, ID2D1SolidColorBrush,
+    D2D1_BITMAP_PROPERTIES, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
+    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
+    D2D1_ROUNDED_RECT, ID2D1Bitmap, ID2D1DeviceContext, ID2D1RenderTarget, ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_ITALIC,
@@ -208,8 +209,6 @@ struct Block {
 
 struct Palette {
     background: D2D1_COLOR_F,
-    /// The window's edge: on glass, a bright line catching the light.
-    rim: D2D1_COLOR_F,
     /// Behind the selected row, whose text keeps its colours, as Spotlight
     /// shows it.
     highlight: D2D1_COLOR_F,
@@ -235,28 +234,67 @@ fn color(r: u8, g: u8, b: u8, a: f32) -> D2D1_COLOR_F {
 }
 
 /// The glass's tint over the blurred desktop and how much of it covers it,
-/// by material, as the dock's panels use them (`scene::Theme`): light enough
-/// for the desktop's colours to show through, dense enough for the text.
-/// Without glass the tint is drawn solid.
+/// matching `Theme::floating_panel_surface` in the dock so Light, Dark,
+/// Frosted, Clear, and Liquid Glass render consistently across all surfaces.
 fn tint(material: Material, dark: bool) -> ((u8, u8, u8), f32) {
     match (material, dark) {
-        (Material::Standard, false) => ((248, 248, 250), 0.62),
-        (Material::Standard, true) => ((32, 32, 36), 0.62),
-        (Material::Frosted, false) => ((246, 248, 252), 0.76),
-        (Material::Frosted, true) => ((34, 38, 46), 0.74),
+        (Material::Standard, false) => ((246, 246, 248), 0.60),
+        (Material::Standard, true) => ((32, 32, 36), 0.53),
+        (Material::Frosted, false) => ((248, 250, 253), 0.78),
+        (Material::Frosted, true) => ((34, 38, 46), 0.76),
         // Barely tinted, light content: stays visibly transparent like the dock.
-        (Material::Clear, _) => ((24, 26, 32), 0.24),
-        (Material::LiquidGlass, false) => ((245, 249, 255), 0.36),
-        (Material::LiquidGlass, true) => ((22, 28, 40), 0.40),
+        (Material::Clear, _) => ((24, 26, 32), 0.22),
+        (Material::LiquidGlass, false) => ((245, 249, 255), 0.27),
+        (Material::LiquidGlass, true) => ((22, 28, 38), 0.31),
     }
+}
+
+/// Top reflection sheen `(alpha, falloff)` matching `Theme::floating_panel_surface`.
+fn sheen(material: Material, dark: bool) -> (f32, f32) {
+    let alpha = match (material, dark) {
+        (Material::Standard, false) => 28.0 / 255.0,
+        (Material::Standard, true) => 18.0 / 255.0,
+        (Material::Frosted, false) => 34.0 / 255.0,
+        (Material::Frosted, true) => 22.0 / 255.0,
+        (Material::Clear, _) => 56.0 / 255.0,
+        (Material::LiquidGlass, false) => 76.0 / 255.0,
+        (Material::LiquidGlass, true) => 60.0 / 255.0,
+    };
+    let falloff = if material == Material::LiquidGlass {
+        0.22
+    } else {
+        0.55
+    };
+    (alpha, falloff)
+}
+
+/// Optical lens coating stops for Liquid Glass, matching `scene::LENS_COATING`.
+fn lens_coating_stops() -> [(f32, D2D1_COLOR_F); 5] {
+    [
+        (0.0, color(255, 255, 255, 76.0 / 255.0)),
+        (0.22, color(255, 255, 255, 12.0 / 255.0)),
+        (0.48, color(255, 255, 255, 0.0)),
+        (0.76, color(0, 0, 0, 24.0 / 255.0)),
+        (1.0, color(255, 255, 255, 48.0 / 255.0)),
+    ]
 }
 
 fn background(look: &Look) -> D2D1_COLOR_F {
     let ((r, g, b), cover) = tint(look.material, look.dark);
-    let alpha = if look.glass.is_translucent() {
-        (cover * look.opacity).clamp(0.12, 0.97)
-    } else {
-        1.0
+    let alpha = match look.glass {
+        Glass::Blurred => (cover * look.opacity).clamp(0.12, 0.97),
+        // Without DWM host backdrop blur (e.g. Energy Saver or transparency off),
+        // lift the tint opacity so the panel stays readable while preserving the material.
+        Glass::Translucent => {
+            let unblurred = match look.material {
+                Material::Clear => 0.72,
+                Material::LiquidGlass => 0.80,
+                Material::Standard => 0.86,
+                Material::Frosted => 0.91,
+            };
+            (unblurred * look.opacity).clamp(0.45, 0.97)
+        }
+        Glass::Solid => 1.0,
     };
     color(r, g, b, alpha)
 }
@@ -267,20 +305,9 @@ impl Palette {
         let accent = color(r, g, b, 1.0);
         let on_accent = color(255, 255, 255, 1.0);
         let background = background(look);
-        let translucent = look.glass.is_translucent();
         if look.dark {
-            let rim_alpha = if !translucent {
-                0.12
-            } else {
-                match look.material {
-                    Material::Clear => 0.44,
-                    Material::LiquidGlass => 0.48,
-                    _ => 0.22,
-                }
-            };
             Self {
                 background,
-                rim: color(255, 255, 255, rim_alpha),
                 highlight: color(r, g, b, 0.36),
                 text: color(242, 242, 245, 1.0),
                 // Bright enough over a light wallpaper seen through the glass.
@@ -295,15 +322,6 @@ impl Palette {
         } else {
             Self {
                 background,
-                rim: if translucent {
-                    let rim_alpha = match look.material {
-                        Material::LiquidGlass => 0.85,
-                        _ => 0.65,
-                    };
-                    color(255, 255, 255, rim_alpha)
-                } else {
-                    color(0, 0, 0, 0.12)
-                },
                 highlight: color(r, g, b, 0.18),
                 text: color(28, 28, 30, 1.0),
                 muted: color(98, 98, 106, 1.0),
@@ -591,6 +609,12 @@ impl Renderer {
         self.page = None;
         self.lift = None;
         self.slides = slides;
+    }
+
+    pub fn refresh_backdrop(&self) {
+        if let Some(surface) = &self.surface {
+            let _ = surface.refresh_backdrop();
+        }
     }
 
     /// Animates what has been painted in or out. Without a picture there is
@@ -917,25 +941,58 @@ impl Painter<'_> {
         }
     }
 
-    /// A thin edge, which tells the window apart from what is behind it.
-    fn draw_rim(&self) {
-        // SAFETY: Drawing on the surface of the frame in progress.
+    fn fill_vertical_gradient(&self, area: D2D_RECT_F, radius: f32, stops: &[(f32, D2D1_COLOR_F)]) {
+        let gradient_stops: Vec<D2D1_GRADIENT_STOP> = stops
+            .iter()
+            .map(|&(position, color)| D2D1_GRADIENT_STOP { position, color })
+            .collect();
+        // SAFETY: Drawing on the active Direct2D render target for this frame.
         unsafe {
-            let size = self.target.surface.GetSize();
-            let rim = D2D1_ROUNDED_RECT {
-                rect: rect(
-                    0.5,
-                    0.5,
-                    self.look.width.min(size.width) - 0.5,
-                    size.height - 0.5,
-                ),
-                radiusX: (self.look.corners - 0.5).max(0.0),
-                radiusY: (self.look.corners - 0.5).max(0.0),
+            let Ok(collection) = self.target.surface.CreateGradientStopCollection(
+                &gradient_stops,
+                D2D1_GAMMA_2_2,
+                D2D1_EXTEND_MODE_CLAMP,
+            ) else {
+                return;
             };
-            self.target.brush.SetColor(&self.palette.rim);
-            self.target
-                .surface
-                .DrawRoundedRectangle(&rim, &self.target.brush, 1.0, None);
+            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: Vector2::new(area.left, area.top),
+                endPoint: Vector2::new(area.left, area.bottom),
+            };
+            let Ok(brush) =
+                self.target
+                    .surface
+                    .CreateLinearGradientBrush(&props, None, &collection)
+            else {
+                return;
+            };
+            let rounded = D2D1_ROUNDED_RECT {
+                rect: area,
+                radiusX: radius,
+                radiusY: radius,
+            };
+            self.target.surface.FillRoundedRectangle(&rounded, &brush);
+        }
+    }
+
+    /// Draws the active glass material surface (base tint, Liquid Glass optical
+    /// lens coating, and top reflection sheen) without any white outer border.
+    pub(super) fn draw_glass_surface(&self, area: D2D_RECT_F, radius: f32) {
+        self.fill(area, radius, self.palette.background);
+        if !self.look.glass.is_translucent() {
+            return;
+        }
+        if self.look.material == Material::LiquidGlass {
+            let stops = lens_coating_stops();
+            self.fill_vertical_gradient(area, radius, &stops);
+        }
+        let (sheen_alpha, falloff) = sheen(self.look.material, self.look.dark);
+        if sheen_alpha > 0.0 {
+            let stops = [
+                (0.0, color(255, 255, 255, sheen_alpha)),
+                (falloff, color(255, 255, 255, 0.0)),
+            ];
+            self.fill_vertical_gradient(area, radius, &stops);
         }
     }
 
@@ -960,10 +1017,12 @@ impl Painter<'_> {
         if let Some(launch) = view.launch {
             return self.draw_launchpad(view, launch, chip_areas);
         }
+        let size = unsafe { self.target.surface.GetSize() };
         unsafe {
-            self.target.surface.Clear(Some(&self.palette.background));
+            self.target.surface.Clear(Some(&color(0, 0, 0, 0.0)));
         }
-        self.draw_rim();
+        let panel = rect(0.0, 0.0, self.look.width.min(size.width), size.height);
+        self.draw_glass_surface(panel, self.look.corners);
         self.draw_contents(view, chip_areas)
     }
 
@@ -1321,15 +1380,13 @@ mod tests {
     }
 
     #[test]
-    fn translucent_keeps_glass_alpha_and_rim_while_solid_is_opaque() {
+    fn translucent_boosts_unblurred_alpha_while_solid_is_opaque() {
         let blurred = Palette::new(&sample_look(Glass::Blurred));
         let translucent = Palette::new(&sample_look(Glass::Translucent));
         let solid = Palette::new(&sample_look(Glass::Solid));
 
-        assert_eq!(translucent.background.a, blurred.background.a);
+        assert!(blurred.background.a < translucent.background.a);
         assert!(translucent.background.a < 1.0);
-        assert_eq!(translucent.rim.a, blurred.rim.a);
         assert_eq!(solid.background.a, 1.0);
-        assert!(solid.rim.a < translucent.rim.a);
     }
 }

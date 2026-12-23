@@ -291,6 +291,11 @@ impl App {
             {
                 let _ = nc.render(&self.gfx);
             }
+            if let Some(ba) = self.battery_alert.as_mut()
+                && ba.is_visible()
+            {
+                let _ = ba.refresh(&self.gfx);
+            }
         } else {
             self.refresh()?;
         }

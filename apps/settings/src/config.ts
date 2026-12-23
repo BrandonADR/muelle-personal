@@ -258,6 +258,8 @@ export interface Config {
   autoUpdate: boolean;
   language: Language;
   appearance: Appearance;
+  /** Dock blur & surface opacity (0 = fully transparent, 100 = full glass). */
+  dockBlur?: number;
   /** The menu bar's own theme; null (or missing) gives it the dock's. */
   menuBarAppearance: Appearance | null;
   /** The folder shown at the right of the dock, whose contents open as a menu. */
@@ -288,6 +290,7 @@ export interface Config {
 export const ICON_SIZE = { min: 24, max: 96 } as const;
 export const DOCK_EDGE_GAP = { min: 0, max: 32 } as const;
 export const DOCK_WINDOW_GAP = { min: 0, max: 32 } as const;
+export const DOCK_BLUR = { min: 0, max: 100 } as const;
 export const USAGE_SPACING = { min: 0, max: 48 } as const;
 export const USAGE_INNER_SPACING = { min: 0, max: 24 } as const;
 export const SHAKE_SENSITIVITY = { min: 1, max: 10 } as const;

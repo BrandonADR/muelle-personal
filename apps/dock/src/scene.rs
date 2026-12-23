@@ -42,6 +42,9 @@ pub struct Theme {
     pub light: bool,
     /// Native DWM blur, translucent alpha without a host backdrop, or opaque.
     glass: Glass,
+    /// Dock surface/backdrop opacity factor in `0.0..=1.0` (`1.0` = full glass,
+    /// `0.0` = completely transparent with no backdrop blur).
+    surface_opacity: f32,
     tint: Color,
     /// A neutral, static optical coating; no capture, shader or animation loop.
     lens: bool,
@@ -137,6 +140,7 @@ impl Theme {
         Self {
             light,
             glass,
+            surface_opacity: 1.0,
             tint,
             lens: material == Material::LiquidGlass && translucent,
             panel_tint,
@@ -197,21 +201,53 @@ impl Theme {
         }
     }
 
+    /// Scales the dock's backdrop blur, tint, sheen, lens coating, rim, and
+    /// shadow smoothly from `0` (completely transparent, zero backdrop cost)
+    /// to `100` (full appearance material).
+    pub(crate) fn with_dock_blur(self, blur_percent: u8) -> Self {
+        let factor = f32::from(blur_percent.min(100)) / 100.0;
+        let scale_u8 = |v: u8| (f32::from(v) * factor).round().clamp(0.0, 255.0) as u8;
+        Self {
+            surface_opacity: factor,
+            tint: Color {
+                A: scale_u8(self.tint.A),
+                ..self.tint
+            },
+            sheen: scale_u8(self.sheen),
+            rim: self.rim.map(scale_u8),
+            shadow: Color {
+                A: scale_u8(self.shadow.A),
+                ..self.shadow
+            },
+            lens: self.lens && factor > 0.0,
+            ..self
+        }
+    }
+
     /// Brushes that fill a surface of this theme, bottom first: what is
     /// behind it (with glass), the tint, and an optional lens coating.
     pub(crate) fn fills(&self, gfx: &Gfx) -> Result<Vec<CompositionBrush>> {
-        self.fills_on(gfx, DockEdge::Bottom)
+        Ok(self
+            .fills_on(gfx, DockEdge::Bottom)?
+            .into_iter()
+            .map(|(brush, _)| brush)
+            .collect())
     }
 
-    fn fills_on(&self, gfx: &Gfx, edge: DockEdge) -> Result<Vec<CompositionBrush>> {
+    fn fills_on(&self, gfx: &Gfx, edge: DockEdge) -> Result<Vec<(CompositionBrush, f32)>> {
+        if self.surface_opacity <= 0.0 {
+            return Ok(Vec::new());
+        }
         let c = &gfx.compositor;
         // Leave room for GlassSurface's sheen too, so building it never grows
         // the buffer after adding the optional coating.
         let mut fills = Vec::with_capacity(4);
         if self.glass.has_backdrop() {
-            fills.push(c.CreateHostBackdropBrush()?.cast()?);
+            fills.push((c.CreateHostBackdropBrush()?.cast()?, self.surface_opacity));
         }
-        fills.push(c.CreateColorBrushWithColor(self.tint)?.cast()?);
+        if self.tint.A > 0 {
+            fills.push((c.CreateColorBrushWithColor(self.tint)?.cast()?, 1.0));
+        }
         if self.lens {
             let coating = c.CreateLinearGradientBrush()?;
             let (start, end) = reflection_axis(edge);
@@ -221,7 +257,7 @@ impl Theme {
             for (at, color) in LENS_COATING {
                 stops.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, color)?)?;
             }
-            fills.push(coating.cast()?);
+            fills.push((coating.cast()?, self.surface_opacity));
         }
         Ok(fills)
     }
@@ -278,8 +314,10 @@ impl Theme {
     }
 
     /// Resolves the tint and sheen for standalone floating glass panels (OSD,
-    /// Control Center, Notification Center) so each Dock appearance preset
-    /// (Light, Dark, Frosted, Clear, Liquid Glass, Solid) is visibly faithful.
+    /// Control Center, Notification Center, Low Battery Alert) so each Dock
+    /// appearance preset (Light, Dark, Frosted, Clear, Liquid Glass, Solid) is
+    /// visibly faithful both with DWM blur and when Energy Saver / Battery Saver
+    /// disables host backdrop blur (`Glass::Translucent`).
     pub(crate) fn floating_panel_surface(look: Look) -> (Color, u8, bool) {
         let Look {
             material,
@@ -290,14 +328,29 @@ impl Theme {
             let base = Self::new(look);
             return (base.tint, 0, false);
         }
-        let (tint, sheen) = match (material, light) {
-            (Material::Standard, true) => (rgba(246, 246, 248, 152), 28),
-            (Material::Standard, false) => (rgba(32, 32, 36, 136), 18),
-            (Material::Frosted, true) => (rgba(248, 250, 253, 198), 34),
-            (Material::Frosted, false) => (rgba(34, 38, 46, 194), 22),
-            (Material::Clear, _) => (rgba(24, 26, 32, 46), 56),
-            (Material::LiquidGlass, true) => (rgba(245, 249, 255, 68), 76),
-            (Material::LiquidGlass, false) => (rgba(22, 28, 38, 80), 60),
+        let (tint, sheen) = if glass.has_backdrop() {
+            match (material, light) {
+                (Material::Standard, true) => (rgba(246, 246, 248, 152), 28),
+                (Material::Standard, false) => (rgba(32, 32, 36, 136), 18),
+                (Material::Frosted, true) => (rgba(248, 250, 253, 198), 34),
+                (Material::Frosted, false) => (rgba(34, 38, 46, 194), 22),
+                (Material::Clear, _) => (rgba(24, 26, 32, 46), 56),
+                (Material::LiquidGlass, true) => (rgba(245, 249, 255, 68), 76),
+                (Material::LiquidGlass, false) => (rgba(22, 28, 38, 80), 60),
+            }
+        } else {
+            // Without DWM host backdrop blur (e.g. Battery Saver at <=20% or
+            // Windows transparency off), raise tint density so floating panels
+            // remain legible while keeping each material's sheen and lens look.
+            match (material, light) {
+                (Material::Standard, true) => (rgba(246, 246, 248, 224), 28),
+                (Material::Standard, false) => (rgba(32, 32, 36, 218), 18),
+                (Material::Frosted, true) => (rgba(248, 250, 253, 236), 34),
+                (Material::Frosted, false) => (rgba(34, 38, 46, 232), 22),
+                (Material::Clear, _) => (rgba(24, 26, 32, 184), 56),
+                (Material::LiquidGlass, true) => (rgba(245, 249, 255, 206), 76),
+                (Material::LiquidGlass, false) => (rgba(22, 28, 38, 208), 60),
+            }
         };
         (tint, sheen, material == Material::LiquidGlass)
     }
@@ -382,7 +435,7 @@ impl GlassSurface {
         glass.SetClip(&c.CreateGeometricClipWithGeometry(&outline)?)?;
 
         let mut fills = theme.fills_on(gfx, edge)?;
-        if theme.sheen > 0 {
+        if theme.surface_opacity > 0.0 && theme.sheen > 0 {
             let sheen = c.CreateLinearGradientBrush()?;
             let (start, end) = reflection_axis(if theme.lens { edge } else { DockEdge::Bottom });
             sheen.SetStartPoint(start)?;
@@ -396,33 +449,38 @@ impl GlassSurface {
             stops.Append(
                 &c.CreateColorGradientStopWithOffsetAndColor(falloff, rgba(255, 255, 255, 0))?,
             )?;
-            fills.push(sheen.cast()?);
+            fills.push((sheen.cast()?, 1.0));
         }
-        for brush in &fills {
+        for (brush, opacity) in &fills {
             let fill = c.CreateSpriteVisual()?;
             fill.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
             fill.SetBrush(brush)?;
+            if *opacity < 1.0 {
+                fill.SetOpacity(*opacity)?;
+            }
             glass.Children()?.InsertAtTop(&fill)?;
         }
 
-        let rim_brush = c.CreateLinearGradientBrush()?;
-        rim_brush.SetStartPoint(v2(0.0, 0.0))?;
-        rim_brush.SetEndPoint(v2(1.0, 1.0))?;
-        rim_brush.SetInterpolationSpace(CompositionColorSpace::RgbLinear)?;
-        let stops = rim_brush.ColorStops()?;
-        for (at, alpha) in [0.0, 0.35, 0.65, 1.0].into_iter().zip(theme.rim) {
-            stops.Append(
-                &c.CreateColorGradientStopWithOffsetAndColor(at, rgba(255, 255, 255, alpha))?,
-            )?;
-        }
         let rim_geometry = c.CreateRoundedRectangleGeometry()?;
         rim_geometry.SetOffset(v2(stroke / 2.0, stroke / 2.0))?;
         rim_geometry.SetCornerRadius(v2(radius - stroke / 2.0, radius - stroke / 2.0))?;
-        let rim_shape = c.CreateSpriteShapeWithGeometry(&rim_geometry)?;
-        rim_shape.SetStrokeBrush(&rim_brush)?;
-        rim_shape.SetStrokeThickness(stroke)?;
         let rim = c.CreateShapeVisual()?;
-        rim.Shapes()?.Append(&rim_shape)?;
+        if theme.surface_opacity > 0.0 {
+            let rim_brush = c.CreateLinearGradientBrush()?;
+            rim_brush.SetStartPoint(v2(0.0, 0.0))?;
+            rim_brush.SetEndPoint(v2(1.0, 1.0))?;
+            rim_brush.SetInterpolationSpace(CompositionColorSpace::RgbLinear)?;
+            let stops = rim_brush.ColorStops()?;
+            for (at, alpha) in [0.0, 0.35, 0.65, 1.0].into_iter().zip(theme.rim) {
+                stops.Append(
+                    &c.CreateColorGradientStopWithOffsetAndColor(at, rgba(255, 255, 255, alpha))?,
+                )?;
+            }
+            let rim_shape = c.CreateSpriteShapeWithGeometry(&rim_geometry)?;
+            rim_shape.SetStrokeBrush(&rim_brush)?;
+            rim_shape.SetStrokeThickness(stroke)?;
+            rim.Shapes()?.Append(&rim_shape)?;
+        }
         Ok(Self {
             glass,
             outline,

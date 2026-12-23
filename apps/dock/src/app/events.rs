@@ -1135,6 +1135,11 @@ pub(super) unsafe extern "system" fn wndproc(
                         app.refresh()?;
                         app.refresh_backdrops()?;
                     }
+                    if let Some(ba) = app.battery_alert.as_mut()
+                        && ba.is_visible()
+                    {
+                        let _ = ba.refresh(&app.gfx);
+                    }
                     app.update_fullscreen()?;
                     app.power_moment();
                     Ok(())

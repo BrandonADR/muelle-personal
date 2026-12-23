@@ -379,4 +379,22 @@ fn floating_panels_distinguish_clear_liquid_standard_frosted_and_solid() {
     assert_eq!(solid.0.A, 255);
     assert_eq!(solid.1, 0);
     assert!(!solid.2);
+
+    // Without host backdrop (e.g., Energy Saver on at <=20% battery), floating
+    // panels raise tint density so they stay readable while keeping each material.
+    let unblurred_liquid = Theme::floating_panel_surface(Look {
+        material: Material::LiquidGlass,
+        light: false,
+        glass: Glass::Translucent,
+    });
+    let unblurred_clear = Theme::floating_panel_surface(Look {
+        material: Material::Clear,
+        light: false,
+        glass: Glass::Translucent,
+    });
+    assert!(unblurred_liquid.0.A > liquid_dark.0.A);
+    assert!(unblurred_liquid.0.A >= 180 && unblurred_liquid.0.A < 255);
+    assert!(unblurred_liquid.1 > 0 && unblurred_liquid.2);
+    assert!(unblurred_clear.0.A > clear.0.A);
+    assert!(unblurred_clear.0.A < unblurred_liquid.0.A);
 }

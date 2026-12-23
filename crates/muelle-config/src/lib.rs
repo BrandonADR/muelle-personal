@@ -278,6 +278,9 @@ pub struct Config {
     /// The look of the dock, the menu bar and their menus and panels.
     /// `Auto` (the default) follows Windows' light or dark mode.
     pub appearance: Appearance,
+    /// Dock glass blur & surface opacity from 0 (fully transparent, no blur)
+    /// to 100 (full appearance material). Default: 100.
+    pub dock_blur: u8,
     /// A theme of its own for the menu bar and its menus and panels (issue
     /// #54). `None`, the default, gives it the dock's `appearance`.
     pub menu_bar_appearance: Option<Appearance>,
@@ -658,6 +661,7 @@ pub enum Appearance {
 pub const ICON_SIZE_RANGE: (u32, u32) = (24, 96);
 pub const DOCK_EDGE_GAP_RANGE: (u32, u32) = (0, 32);
 pub const DOCK_WINDOW_GAP_RANGE: (u32, u32) = (0, 32);
+pub const DOCK_BLUR_RANGE: (u8, u8) = (0, 100);
 pub const MAX_MAGNIFIED_SIZE: u32 = 160;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -854,6 +858,7 @@ impl Config {
         self.dock_window_gap = self
             .dock_window_gap
             .clamp(DOCK_WINDOW_GAP_RANGE.0, DOCK_WINDOW_GAP_RANGE.1);
+        self.dock_blur = self.dock_blur.clamp(DOCK_BLUR_RANGE.0, DOCK_BLUR_RANGE.1);
         self.shake_to_locate_sensitivity = self.shake_to_locate_sensitivity.clamp(1, 10);
         self.dock_monitor = self.dock_monitor.filter(|id| {
             !id.trim().is_empty() && id.len() <= 512 && !id.chars().any(char::is_control)
@@ -1066,6 +1071,7 @@ impl Default for Config {
             auto_update: false,
             language: Language::Auto,
             appearance: Appearance::Auto,
+            dock_blur: 100,
             menu_bar_appearance: None,
             shortcuts_folder: None,
             pinned_folders: Vec::new(),
