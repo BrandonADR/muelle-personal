@@ -849,6 +849,20 @@ impl App {
         }
     }
 
+    pub(super) fn sync_mac_cursor(&self) {
+        if self.config.mac_cursor {
+            let accent = muelle_shell::system::accent_color().unwrap_or([10, 132, 255]);
+            muelle_shell::mac_cursor::apply(muelle_shell::mac_cursor::MacCursorOptions {
+                size: self.config.mac_cursor_size,
+                style: self.config.mac_cursor_style,
+                shadow: self.config.mac_cursor_shadow,
+                accent,
+            });
+        } else {
+            muelle_shell::mac_cursor::restore();
+        }
+    }
+
     pub(super) fn cursor_locate_shake(&mut self) -> Result<()> {
         if !self.config.shake_to_locate {
             return Ok(());
@@ -872,6 +886,13 @@ impl App {
     pub(super) fn tray_panel_menu_tick(&mut self) -> Result<()> {
         if let Some(tp) = self.tray_panel.as_mut() {
             tp.on_menu_tick();
+        }
+        Ok(())
+    }
+
+    pub(super) fn tray_panel_refresh_tick(&mut self) -> Result<()> {
+        if let Some(tp) = self.tray_panel.as_mut() {
+            tp.on_refresh_tick();
         }
         Ok(())
     }

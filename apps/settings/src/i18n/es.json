@@ -472,5 +472,16 @@
     "shakeToLocateSensitivity":  "Sensibilidad de agitación",
     "shakeToLocateSensitivityHint":  "Valores más bajos requieren agitar con más fuerza; valores más altos se activan con mayor facilidad.",
     "dockBlur":  "Desenfoque del dock",
-    "dockBlurHint":  "Reduce el desenfoque y el fondo del dock hasta hacerlo completamente transparente (0%)."
+    "dockBlurHint":  "Reduce el desenfoque y el fondo del dock hasta hacerlo completamente transparente (0%).",
+    "macCursor":  "Puntero estilo macOS",
+    "macCursorHint":  "Reemplaza los cursores del sistema por punteros nítidos estilo macOS. Se restauran automáticamente al desactivarlo o al cerrar Muelle.",
+    "macCursorStyle":  "Estilo del puntero",
+    "macCursorStyleHint":  "Elige entre el clásico puntero negro con borde blanco, claro o el color de acento de Windows.",
+    "macCursorStyleClassic":  "Clásico (negro)",
+    "macCursorStyleLight":  "Claro (blanco)",
+    "macCursorStyleAccent":  "Color de acento",
+    "macCursorSize":  "Tamaño del puntero",
+    "macCursorSizeHint":  "Ajusta el tamaño del puntero macOS en pantalla.",
+    "macCursorShadow":  "Sombra del puntero",
+    "macCursorShadowHint":  "Agrega una sombra suave debajo del puntero para mejorar el contraste."
 }

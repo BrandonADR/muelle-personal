@@ -57,10 +57,11 @@ impl Painter<'_> {
         chip_areas: &[D2D_RECT_F],
     ) -> Result<()> {
         if launch.panel {
+            // The floating glass surface (host backdrop, tint, Liquid Glass
+            // lens coating, sheen, and specular rim) is rendered by the
+            // compositor in `Surface`.
             // SAFETY: Drawing on the surface of the frame in progress.
             unsafe { self.target.surface.Clear(Some(&color(0, 0, 0, 0.0))) };
-            let panel = rect(0.0, 0.0, launch.width, launch.height);
-            self.draw_glass_surface(panel, self.look.corners);
         } else {
             let alpha = if self.look.glass.is_translucent() {
                 0.72
@@ -441,9 +442,7 @@ impl Painter<'_> {
         };
         let (width, height) = (launch.width, launch.height);
         let area = of(popup.area(width, height));
-        let mut behind = self.palette.background;
-        behind.a = 0.97;
-        self.fill(area, 14.0, behind);
+        self.draw_glass_popup(area, 14.0);
         for (index, choice) in popup.items.iter().enumerate() {
             let row = popup.row(index, width, height);
             let hovered = popup.hovered == Some(index);

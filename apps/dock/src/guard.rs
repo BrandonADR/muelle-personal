@@ -472,6 +472,8 @@ fn restore_desktop() {
     taskbar::give_back_on_exit();
     // And the taskbar's overlay calls, if the dock still held them.
     muelle_shell::taskband::restore_after_exit();
+    // Restore Windows' native cursor scheme if Muelle had applied macOS cursors.
+    muelle_shell::mac_cursor::restore_unconditional();
     // The dock turns off window transitions while it runs (genie effect); if
     // it died without restoring them, do it here.
     // The opt-in workspace mode can also have calmed windows on other desktops.

@@ -12,6 +12,7 @@ import {
   type DockHidingMode,
   type IconStyle,
   type GenieSpeed,
+  type MacCursorStyle,
   type MascotCharacter,
   type IslandStyle, type IslandPosition, type PlayerStyle,
   type UsageGrouping, type UsageGauge, type ClockFormat,
@@ -26,6 +27,7 @@ import {
   USAGE_SPACING,
   USAGE_INNER_SPACING,
   SHAKE_SENSITIVITY,
+  MAC_CURSOR_SIZE,
   MAX_MAGNIFIED_SIZE,
   type IconProblem,
   type MenuBarIcon,
@@ -1409,6 +1411,54 @@ export function App() {
                     min={SHAKE_SENSITIVITY.min}
                     max={SHAKE_SENSITIVITY.max}
                     onChange={(shakeToLocateSensitivity) => update({ shakeToLocateSensitivity })}
+                  />
+                </SubRow>
+                <Row icon={<SettingIcon name="magnification" />} label={t.macCursor} hint={t.macCursorHint}>
+                  <Toggle
+                    label={t.macCursor}
+                    checked={config.macCursor ?? false}
+                    onChange={(macCursor) => update({ macCursor })}
+                  />
+                </Row>
+                <SubRow
+                  label={t.macCursorStyle}
+                  hint={t.macCursorStyleHint}
+                  open={config.macCursor ?? false}
+                >
+                  <Select<MacCursorStyle>
+                    label={t.macCursorStyle}
+                    value={config.macCursorStyle ?? "classic"}
+                    options={[
+                      { value: "classic", label: t.macCursorStyleClassic },
+                      { value: "light", label: t.macCursorStyleLight },
+                      { value: "accent", label: t.macCursorStyleAccent },
+                    ]}
+                    onChange={(macCursorStyle) => update({ macCursorStyle })}
+                  />
+                </SubRow>
+                <SubRow
+                  label={t.macCursorSize}
+                  hint={t.macCursorSizeHint}
+                  open={config.macCursor ?? false}
+                >
+                  <Slider
+                    label={t.macCursorSize}
+                    value={config.macCursorSize ?? 32}
+                    min={MAC_CURSOR_SIZE.min}
+                    max={MAC_CURSOR_SIZE.max}
+                    unit="px"
+                    onChange={(macCursorSize) => update({ macCursorSize })}
+                  />
+                </SubRow>
+                <SubRow
+                  label={t.macCursorShadow}
+                  hint={t.macCursorShadowHint}
+                  open={config.macCursor ?? false}
+                >
+                  <Toggle
+                    label={t.macCursorShadow}
+                    checked={config.macCursorShadow ?? true}
+                    onChange={(macCursorShadow) => update({ macCursorShadow })}
                   />
                 </SubRow>
                 <Row icon={<SettingIcon name="language" />} label={t.language}>

@@ -23,12 +23,12 @@ use windows::{
         UI::{
             Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE},
             WindowsAndMessaging::{
-                CS_DBLCLKS, CreateWindowExW, DefWindowProcW, DestroyWindow, GetForegroundWindow,
-                HWND_TOPMOST, IDC_ARROW, KillTimer, LoadCursorW, PostMessageW, RegisterClassW,
-                SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-                SWP_SHOWWINDOW, SetCursor, SetForegroundWindow, SetTimer, SetWindowPos,
-                WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONUP,
-                WM_MOUSEMOVE, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WNDCLASSW,
+                CS_DBLCLKS, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClassNameW,
+                GetForegroundWindow, HWND_TOPMOST, IDC_ARROW, KillTimer, LoadCursorW, PostMessageW,
+                RegisterClassW, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+                SWP_NOZORDER, SWP_SHOWWINDOW, SetCursor, SetForegroundWindow, SetTimer,
+                SetWindowPos, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_KEYDOWN, WM_LBUTTONDBLCLK,
+                WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WNDCLASSW,
                 WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
             },
         },
@@ -47,6 +47,10 @@ const WINDOW_CLASS: PCWSTR = w!("MuelleTrayPanelWindow");
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TRAY_READY: u32 = WM_APP + 62;
 const MENU_WATCH_TIMER: usize = 1;
+const LIVE_REFRESH_TIMER: usize = 2;
+/// Live polling interval while the panel is open so dynamic tray icons (e.g.
+/// OpenVPN connecting -> connected, OBS recording) update in real time.
+const LIVE_REFRESH_MS: u32 = 1_200;
 
 // Compact logical dimensions matching Windows' native overflow flyout.
 const PAD: f32 = 6.0;
@@ -228,6 +232,10 @@ unsafe extern "system" fn tray_panel_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LP
             crate::app::tray_panel_menu_tick();
             return LRESULT(0);
         }
+        WM_TIMER if w.0 == LIVE_REFRESH_TIMER => {
+            crate::app::tray_panel_refresh_tick();
+            return LRESULT(0);
+        }
         _ => {}
     }
     // SAFETY: Standard default window handling.
@@ -262,6 +270,43 @@ fn grid_columns(count: usize) -> usize {
     }
 }
 
+fn apps_changed(prev: &[TrayApp], next: &[TrayApp]) -> bool {
+    if prev.len() != next.len() {
+        return true;
+    }
+    prev.iter().zip(next).any(|(a, b)| {
+        a.name != b.name
+            || a.exe_path != b.exe_path
+            || match (&a.icon, &b.icon) {
+                (None, None) => false,
+                (Some(ia), Some(ib)) => {
+                    ia.width != ib.width || ia.height != ib.height || ia.bgra != ib.bgra
+                }
+                _ => true,
+            }
+    })
+}
+
+fn is_explorer_tray_window(hwnd: HWND) -> bool {
+    if hwnd.0.is_null() {
+        return true;
+    }
+    let mut buf = [0u16; 128];
+    // SAFETY: Bounded read-only class name query on a live HWND.
+    let len = unsafe { GetClassNameW(hwnd, &mut buf) };
+    if len <= 0 {
+        return false;
+    }
+    let class = String::from_utf16_lossy(&buf[..len as usize]);
+    matches!(
+        class.as_str(),
+        "TopLevelWindowForOverflowXamlIsland"
+            | "Shell_TrayWnd"
+            | "Shell_SecondaryTrayWnd"
+            | "NotifyIconOverflowWindow"
+    )
+}
+
 /// Floating glass hidden-icons panel owned by `App`.
 pub struct TrayPanel {
     hwnd: HWND,
@@ -270,6 +315,7 @@ pub struct TrayPanel {
     visible: bool,
     closed_at: Option<Instant>,
     active_menu: Option<(TrayTarget, Instant)>,
+    deactivated_during_refresh: bool,
     anchor: POINT,
     monitor: RECT,
     scale: f32,
@@ -314,6 +360,7 @@ impl TrayPanel {
             visible: false,
             closed_at: None,
             active_menu: None,
+            deactivated_during_refresh: false,
             anchor: POINT::default(),
             monitor: RECT::default(),
             scale: 1.0,
@@ -343,10 +390,12 @@ impl TrayPanel {
         self.hovered = None;
         self.loading = self.apps.is_empty();
         self.visible = true;
+        self.deactivated_during_refresh = false;
         self.request_refresh();
         self.render(gfx)?;
-        // SAFETY: Focuses our own popup so clicking outside triggers WA_INACTIVE.
+        // SAFETY: Focuses our own popup and starts live refresh polling while visible.
         unsafe {
+            let _ = SetTimer(Some(self.hwnd), LIVE_REFRESH_TIMER, LIVE_REFRESH_MS, None);
             let _ = SetForegroundWindow(self.hwnd);
         }
         Ok(())
@@ -354,11 +403,22 @@ impl TrayPanel {
 
     pub fn on_deactivate(&mut self) {
         // Keep the panel open while an app's right-click context menu is active
-        // or while an initial Windows 11 overflow refresh is priming XAML icons.
-        if self.active_menu.is_some() || self.pending.is_some() {
+        // or while a Windows 11 overflow refresh is priming XAML icons.
+        if self.active_menu.is_some() {
+            return;
+        }
+        if self.pending.is_some() {
+            self.deactivated_during_refresh = true;
             return;
         }
         self.hide();
+    }
+
+    pub fn on_refresh_tick(&mut self) {
+        if !self.visible || self.active_menu.is_some() || self.pending.is_some() {
+            return;
+        }
+        self.request_refresh();
     }
 
     pub fn on_menu_tick(&mut self) {
@@ -384,6 +444,10 @@ impl TrayPanel {
         }
         if fg != self.hwnd {
             self.hide();
+        } else if self.pending.is_none() {
+            // Refresh immediately after an action from the app's context menu
+            // (e.g. OpenVPN Connect/Disconnect) so icon state updates right away.
+            self.request_refresh();
         }
     }
 
@@ -394,10 +458,12 @@ impl TrayPanel {
         self.visible = false;
         self.hovered = None;
         self.active_menu = None;
+        self.deactivated_during_refresh = false;
         self.closed_at = Some(Instant::now());
-        // SAFETY: Stops timer and hides our own popup window.
+        // SAFETY: Stops timers and hides our own popup window.
         unsafe {
             let _ = KillTimer(Some(self.hwnd), MENU_WATCH_TIMER);
+            let _ = KillTimer(Some(self.hwnd), LIVE_REFRESH_TIMER);
             let _ = SetWindowPos(
                 self.hwnd,
                 None,
@@ -411,6 +477,7 @@ impl TrayPanel {
     }
 
     fn request_refresh(&mut self) {
+        self.deactivated_during_refresh = false;
         let (tx, rx) = mpsc::channel();
         self.pending = Some(rx);
         let hwnd_raw = self.hwnd.0 as isize;
@@ -436,7 +503,10 @@ impl TrayPanel {
         let Some(rx) = self.pending.take() else {
             return Ok(());
         };
+        let deactivated = std::mem::take(&mut self.deactivated_during_refresh);
         if let Ok(apps) = rx.try_recv() {
+            let was_loading = self.loading;
+            let changed = was_loading || apps_changed(&self.apps, &apps);
             self.apps = apps;
             self.loading = false;
             if let Some(idx) = self.hovered
@@ -445,12 +515,26 @@ impl TrayPanel {
                 self.hovered = None;
             }
             if self.visible {
-                self.render(gfx)?;
                 if self.active_menu.is_none() {
-                    // SAFETY: Reclaims focus after Windows 11 cold-start priming so clicking outside dismisses us.
-                    unsafe {
-                        let _ = SetForegroundWindow(self.hwnd);
+                    // SAFETY: Read-only foreground window query.
+                    let fg = unsafe { GetForegroundWindow() };
+                    if deactivated && fg != self.hwnd && !is_explorer_tray_window(fg) {
+                        // The user clicked another application while our background
+                        // refresh was in flight; dismiss instead of stealing focus back.
+                        self.hide();
+                        return Ok(());
                     }
+                    if changed {
+                        self.render(gfx)?;
+                    }
+                    if fg != self.hwnd {
+                        // SAFETY: Reclaims focus after Windows 11 overflow priming so clicking outside dismisses us.
+                        unsafe {
+                            let _ = SetForegroundWindow(self.hwnd);
+                        }
+                    }
+                } else if changed {
+                    self.render(gfx)?;
                 }
             }
         }
@@ -693,5 +777,37 @@ impl Drop for TrayPanel {
         unsafe {
             let _ = DestroyWindow(self.hwnd);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use muelle_shell::icons::IconImage;
+
+    fn sample_app(pixel: [u8; 4]) -> TrayApp {
+        TrayApp {
+            name: "OpenVPN GUI".to_owned(),
+            exe_path: Some("C:\\Program Files\\OpenVPN\\bin\\openvpn-gui.exe".to_owned()),
+            icon: Some(IconImage {
+                width: 1,
+                height: 1,
+                bgra: pixel.to_vec(),
+            }),
+            target: TrayTarget::Win11 {
+                name: "OpenVPN GUI".to_owned(),
+                exe_path: None,
+            },
+        }
+    }
+
+    #[test]
+    fn apps_changed_detects_live_icon_pixel_updates() {
+        let yellow = vec![sample_app([0, 200, 255, 255])];
+        let yellow_again = vec![sample_app([0, 200, 255, 255])];
+        let green = vec![sample_app([0, 220, 40, 255])];
+
+        assert!(!apps_changed(&yellow, &yellow_again));
+        assert!(apps_changed(&yellow, &green));
     }
 }

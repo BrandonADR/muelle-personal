@@ -277,6 +277,7 @@ impl App {
             let _ = self.check_low_battery();
         }
         self.sync_shake_cursor();
+        self.sync_mac_cursor();
         self.update_menu_bar_app()?;
         self.calm_windows();
         if appearance_changed {

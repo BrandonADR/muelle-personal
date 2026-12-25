@@ -281,11 +281,21 @@ export interface Config {
   shakeToLocate?: boolean;
   /** Sensitivity (1-10) for Shake Mouse Pointer to Locate. */
   shakeToLocateSensitivity?: number;
+  /** Replaces Windows system cursors with crisp procedural macOS-style pointers. */
+  macCursor?: boolean;
+  /** Logical pixel size (24-64) for the macOS-style system pointer. */
+  macCursorSize?: number;
+  /** Visual palette for the macOS-style system pointer. */
+  macCursorStyle?: MacCursorStyle;
+  /** Soft drop shadow under the macOS-style system pointer. */
+  macCursorShadow?: boolean;
   menuBarCircle?: boolean;
   menuBarCircleMenu?: boolean;
   menuBarIcon?: MenuBarIcon;
   menuBarIconFile?: string | null;
 }
+
+export type MacCursorStyle = "classic" | "light" | "accent";
 
 export const ICON_SIZE = { min: 24, max: 96 } as const;
 export const DOCK_EDGE_GAP = { min: 0, max: 32 } as const;
@@ -294,6 +304,7 @@ export const DOCK_BLUR = { min: 0, max: 100 } as const;
 export const USAGE_SPACING = { min: 0, max: 48 } as const;
 export const USAGE_INNER_SPACING = { min: 0, max: 24 } as const;
 export const SHAKE_SENSITIVITY = { min: 1, max: 10 } as const;
+export const MAC_CURSOR_SIZE = { min: 24, max: 64 } as const;
 export const MAX_MAGNIFIED_SIZE = 160;
 
 export const loadConfig = () => invoke<Config>("get_config");

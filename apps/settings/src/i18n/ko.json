@@ -472,5 +472,16 @@
     "shakeToLocateSensitivity":  "흔들기 민감도",
     "shakeToLocateSensitivityHint":  "값이 낮을수록 더 세게 흔들어야 하며, 높을수록 쉽게 반응합니다.",
     "dockBlur":  "독 블러",
-    "dockBlurHint":  "독의 블러와 배경 불투명도를 낮춥니다(0%에서 완전 투명)."
+    "dockBlurHint":  "독의 블러와 배경 불투명도를 낮춥니다(0%에서 완전 투명).",
+    "macCursor":  "macOS-style mouse pointer",
+    "macCursorHint":  "Replaces Windows system cursors with crisp macOS-style pointers. Automatically restores Windows cursors when disabled or when Muelle closes.",
+    "macCursorStyle":  "Pointer style",
+    "macCursorStyleHint":  "Choose between classic macOS black with white outline, light, or your Windows accent color.",
+    "macCursorStyleClassic":  "Classic (black)",
+    "macCursorStyleLight":  "Light (white)",
+    "macCursorStyleAccent":  "Accent color",
+    "macCursorSize":  "Pointer size",
+    "macCursorSizeHint":  "Adjust the on-screen size of the macOS pointer.",
+    "macCursorShadow":  "Pointer shadow",
+    "macCursorShadowHint":  "Adds a soft drop shadow beneath the pointer for better contrast."
 }

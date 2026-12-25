@@ -43,7 +43,7 @@ use crate::search::{Kind, Row};
 use crate::state::Launch;
 use crate::state::{DROP_MS, HOLD_MS, Held};
 use crate::strings::Strings;
-use crate::surface::Surface;
+use crate::surface::{PanelMaterial, Surface};
 use crate::textfield::TextField;
 use muelle_shell::icons::IconImage;
 use muelle_shell::tiles;
@@ -243,40 +243,10 @@ fn tint(material: Material, dark: bool) -> ((u8, u8, u8), f32) {
         (Material::Frosted, false) => ((248, 250, 253), 0.78),
         (Material::Frosted, true) => ((34, 38, 46), 0.76),
         // Barely tinted, light content: stays visibly transparent like the dock.
-        (Material::Clear, _) => ((24, 26, 32), 0.22),
+        (Material::Clear, _) => ((24, 26, 32), 0.18),
         (Material::LiquidGlass, false) => ((245, 249, 255), 0.27),
         (Material::LiquidGlass, true) => ((22, 28, 38), 0.31),
     }
-}
-
-/// Top reflection sheen `(alpha, falloff)` matching `Theme::floating_panel_surface`.
-fn sheen(material: Material, dark: bool) -> (f32, f32) {
-    let alpha = match (material, dark) {
-        (Material::Standard, false) => 28.0 / 255.0,
-        (Material::Standard, true) => 18.0 / 255.0,
-        (Material::Frosted, false) => 34.0 / 255.0,
-        (Material::Frosted, true) => 22.0 / 255.0,
-        (Material::Clear, _) => 56.0 / 255.0,
-        (Material::LiquidGlass, false) => 76.0 / 255.0,
-        (Material::LiquidGlass, true) => 60.0 / 255.0,
-    };
-    let falloff = if material == Material::LiquidGlass {
-        0.22
-    } else {
-        0.55
-    };
-    (alpha, falloff)
-}
-
-/// Optical lens coating stops for Liquid Glass, matching `scene::LENS_COATING`.
-fn lens_coating_stops() -> [(f32, D2D1_COLOR_F); 5] {
-    [
-        (0.0, color(255, 255, 255, 76.0 / 255.0)),
-        (0.22, color(255, 255, 255, 12.0 / 255.0)),
-        (0.48, color(255, 255, 255, 0.0)),
-        (0.76, color(0, 0, 0, 24.0 / 255.0)),
-        (1.0, color(255, 255, 255, 48.0 / 255.0)),
-    ]
 }
 
 fn background(look: &Look) -> D2D1_COLOR_F {
@@ -671,7 +641,14 @@ impl Renderer {
         // A wallpaper shows sharp by leaving the blur out.
         let blurred = view.look.glass.has_backdrop()
             && (!is_fullscreen_launch || !view.look.mirrored || view.look.blur);
-        surface.draw(size, scale, corners, blurred, |context| {
+        let panel_material = PanelMaterial {
+            floating: !is_fullscreen_launch,
+            material: view.look.material,
+            dark: view.look.dark,
+            glass: view.look.glass,
+            opacity: view.look.opacity,
+        };
+        surface.draw(size, scale, corners, blurred, panel_material, |context| {
             paints.on(context, bitmaps, |painter| painter.draw(view, &chip_areas))
         })?;
         // The launcher's grid is a layer of its own, unless a search covers it.
@@ -941,7 +918,14 @@ impl Painter<'_> {
         }
     }
 
-    fn fill_vertical_gradient(&self, area: D2D_RECT_F, radius: f32, stops: &[(f32, D2D1_COLOR_F)]) {
+    fn fill_gradient(
+        &self,
+        area: D2D_RECT_F,
+        radius: f32,
+        start: Vector2,
+        end: Vector2,
+        stops: &[(f32, D2D1_COLOR_F)],
+    ) {
         let gradient_stops: Vec<D2D1_GRADIENT_STOP> = stops
             .iter()
             .map(|&(position, color)| D2D1_GRADIENT_STOP { position, color })
@@ -956,8 +940,8 @@ impl Painter<'_> {
                 return;
             };
             let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                startPoint: Vector2::new(area.left, area.top),
-                endPoint: Vector2::new(area.left, area.bottom),
+                startPoint: start,
+                endPoint: end,
             };
             let Ok(brush) =
                 self.target
@@ -975,25 +959,159 @@ impl Painter<'_> {
         }
     }
 
-    /// Draws the active glass material surface (base tint, Liquid Glass optical
-    /// lens coating, and top reflection sheen) without any white outer border.
-    pub(super) fn draw_glass_surface(&self, area: D2D_RECT_F, radius: f32) {
-        self.fill(area, radius, self.palette.background);
-        if !self.look.glass.is_translucent() {
-            return;
+    fn stroke_gradient(
+        &self,
+        area: D2D_RECT_F,
+        radius: f32,
+        stroke_width: f32,
+        start: Vector2,
+        end: Vector2,
+        stops: &[(f32, D2D1_COLOR_F)],
+    ) {
+        let gradient_stops: Vec<D2D1_GRADIENT_STOP> = stops
+            .iter()
+            .map(|&(position, color)| D2D1_GRADIENT_STOP { position, color })
+            .collect();
+        // SAFETY: Drawing on the active Direct2D render target for this frame.
+        unsafe {
+            let Ok(collection) = self.target.surface.CreateGradientStopCollection(
+                &gradient_stops,
+                D2D1_GAMMA_2_2,
+                D2D1_EXTEND_MODE_CLAMP,
+            ) else {
+                return;
+            };
+            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: start,
+                endPoint: end,
+            };
+            let Ok(brush) =
+                self.target
+                    .surface
+                    .CreateLinearGradientBrush(&props, None, &collection)
+            else {
+                return;
+            };
+            let half = stroke_width / 2.0;
+            let rounded = D2D1_ROUNDED_RECT {
+                rect: rect(
+                    area.left + half,
+                    area.top + half,
+                    area.right - half,
+                    area.bottom - half,
+                ),
+                radiusX: (radius - half).max(0.0),
+                radiusY: (radius - half).max(0.0),
+            };
+            self.target
+                .surface
+                .DrawRoundedRectangle(&rounded, &brush, stroke_width, None);
         }
-        if self.look.material == Material::LiquidGlass {
-            let stops = lens_coating_stops();
-            self.fill_vertical_gradient(area, radius, &stops);
+    }
+
+    /// Draws an in-window floating glass popup (such as the Start Menu power
+    /// menu or app context menu) matching the active dock appearance preset
+    /// (Liquid Glass, Clear, Frosted, Standard, or Solid fallback).
+    pub(super) fn draw_glass_popup(&self, area: D2D_RECT_F, radius: f32) {
+        let translucent = self.look.glass.is_translucent();
+        // Soft elevation shadow so the popup visibly floats above the Start Menu.
+        let shadow_alpha = if self.look.dark { 0.34 } else { 0.16 };
+        self.fill(
+            rect(area.left, area.top + 3.0, area.right, area.bottom + 5.0),
+            radius + 1.0,
+            color(0, 0, 0, shadow_alpha),
+        );
+
+        let light = !self.look.dark;
+        let fill = if !translucent {
+            match (self.look.material, light) {
+                (Material::Standard, true) => color(226, 226, 228, 1.0),
+                (Material::Standard, false) => color(44, 44, 46, 1.0),
+                (Material::Frosted, true) => color(236, 238, 242, 1.0),
+                (Material::Frosted, false) => color(40, 44, 52, 1.0),
+                (Material::Clear, _) => color(38, 40, 46, 1.0),
+                (Material::LiquidGlass, true) => color(230, 234, 240, 1.0),
+                (Material::LiquidGlass, false) => color(34, 40, 50, 1.0),
+            }
+        } else {
+            // Match `Theme::for_popup_look` (`panel_tint`) so menus stay legible
+            // over Start Menu icons while preserving the active glass material.
+            let (r, g, b, base_a) = match (self.look.material, light) {
+                (Material::Standard, true) => (246, 246, 248, 180.0 / 255.0),
+                (Material::Standard, false) => (38, 38, 42, 178.0 / 255.0),
+                (Material::Frosted, true) => (248, 250, 253, 210.0 / 255.0),
+                (Material::Frosted, false) => (36, 40, 48, 204.0 / 255.0),
+                (Material::Clear, _) => (24, 26, 32, 148.0 / 255.0),
+                (Material::LiquidGlass, true) => (245, 249, 255, 168.0 / 255.0),
+                (Material::LiquidGlass, false) => (24, 30, 40, 164.0 / 255.0),
+            };
+            let a = if self.look.glass.has_backdrop() {
+                (base_a * self.look.opacity).clamp(0.42, 0.94)
+            } else {
+                (base_a.max(0.84) * self.look.opacity).clamp(0.65, 0.96)
+            };
+            color(r, g, b, a)
+        };
+        self.fill(area, radius, fill);
+
+        let top = Vector2::new(area.left, area.top);
+        let bottom = Vector2::new(area.left, area.bottom);
+        if translucent && self.look.material == Material::LiquidGlass {
+            let lens = [
+                (0.0, color(255, 255, 255, 76.0 / 255.0)),
+                (0.22, color(255, 255, 255, 12.0 / 255.0)),
+                (0.48, color(255, 255, 255, 0.0)),
+                (0.76, color(0, 0, 0, 24.0 / 255.0)),
+                (1.0, color(255, 255, 255, 48.0 / 255.0)),
+            ];
+            self.fill_gradient(area, radius, top, bottom, &lens);
         }
-        let (sheen_alpha, falloff) = sheen(self.look.material, self.look.dark);
-        if sheen_alpha > 0.0 {
-            let stops = [
-                (0.0, color(255, 255, 255, sheen_alpha)),
+        if translucent {
+            let sheen_a = match (self.look.material, light) {
+                (Material::Standard, true) => 28.0 / 255.0,
+                (Material::Standard, false) => 18.0 / 255.0,
+                (Material::Frosted, true) => 34.0 / 255.0,
+                (Material::Frosted, false) => 22.0 / 255.0,
+                (Material::Clear, _) => 56.0 / 255.0,
+                (Material::LiquidGlass, true) => 76.0 / 255.0,
+                (Material::LiquidGlass, false) => 60.0 / 255.0,
+            };
+            let falloff = if self.look.material == Material::LiquidGlass {
+                0.22
+            } else {
+                0.55
+            };
+            let sheen = [
+                (0.0, color(255, 255, 255, sheen_a)),
                 (falloff, color(255, 255, 255, 0.0)),
             ];
-            self.fill_vertical_gradient(area, radius, &stops);
+            self.fill_gradient(area, radius, top, bottom, &sheen);
         }
+
+        // Diagonal specular glass rim matching `GlassSurface::build` in the dock.
+        let rim: [u8; 4] = match (self.look.material, light) {
+            (Material::Standard, _) => [150, 40, 30, 105],
+            (Material::Frosted, true) => [190, 60, 50, 135],
+            (Material::Frosted, false) => [115, 35, 28, 90],
+            (Material::Clear, _) => [235, 80, 60, 190],
+            (Material::LiquidGlass, _) if !translucent => [100, 30, 25, 70],
+            (Material::LiquidGlass, true) => [245, 95, 25, 220],
+            (Material::LiquidGlass, false) => [220, 70, 20, 185],
+        };
+        let rim_stops = [
+            (0.0, color(255, 255, 255, f32::from(rim[0]) / 255.0)),
+            (0.35, color(255, 255, 255, f32::from(rim[1]) / 255.0)),
+            (0.65, color(255, 255, 255, f32::from(rim[2]) / 255.0)),
+            (1.0, color(255, 255, 255, f32::from(rim[3]) / 255.0)),
+        ];
+        self.stroke_gradient(
+            area,
+            radius,
+            1.0,
+            Vector2::new(area.left, area.top),
+            Vector2::new(area.right, area.bottom),
+            &rim_stops,
+        );
     }
 
     fn draw_chips(&self, view: &View, areas: &[D2D_RECT_F]) {
@@ -1017,12 +1135,11 @@ impl Painter<'_> {
         if let Some(launch) = view.launch {
             return self.draw_launchpad(view, launch, chip_areas);
         }
-        let size = unsafe { self.target.surface.GetSize() };
+        // The floating glass surface (host backdrop, tint, lens coating, sheen,
+        // and specular rim) is rendered by the compositor in `Surface`.
         unsafe {
             self.target.surface.Clear(Some(&color(0, 0, 0, 0.0)));
         }
-        let panel = rect(0.0, 0.0, self.look.width.min(size.width), size.height);
-        self.draw_glass_surface(panel, self.look.corners);
         self.draw_contents(view, chip_areas)
     }
 

@@ -16,6 +16,34 @@ copia la sección de la versión que se publica a la release de GitHub.
 
 - 
 
+## [0.1.41]
+
+### English
+
+- The Start Menu panel and its power/context popups now adopt the active
+  floating glass material (including Liquid Glass lens coating, top sheen, and
+  diagonal specular rim) consistently with all other floating panels.
+- The hidden background tray apps panel now refreshes icons live while open and
+  immediately after context-menu actions so dynamic tray icons (such as OpenVPN
+  connecting to connected) update in real time.
+- Added an optional macOS-style system mouse pointer in Settings with
+  configurable style (Classic, Light, Accent), size (`24–64 px`), and soft drop
+  shadow, automatically restoring Windows cursors when disabled or on exit.
+
+### Español
+
+- El panel del Menú Inicio y sus menús desplegables (botón de apagado y menús
+  contextuales) ahora adoptan el material flotante seleccionado (incluyendo
+  Liquid Glass con recubrimiento óptico, brillo superior y borde especular
+  diagonal) igual que los demás paneles.
+- El panel de apps en segundo plano ahora actualiza los iconos en tiempo real
+  mientras está abierto y tras cerrar menús contextuales para reflejar estados
+  dinámicos (como OpenVPN pasando de conectando a conectado).
+- Se agregó una opción de puntero estilo macOS en Ajustes con estilo
+  configurable (Clásico, Claro, Color de acento), tamaño (`24–64 px`) y sombra
+  suave, restaurando automáticamente los cursores de Windows al desactivarlo o
+  cerrar Muelle.
+
 ## [0.1.40]
 
 ### English

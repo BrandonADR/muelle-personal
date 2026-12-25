@@ -21,6 +21,7 @@ pub mod jumplist;
 pub mod keyboard;
 pub mod launcher;
 pub mod log;
+pub mod mac_cursor;
 pub mod menu_icon;
 pub mod monitor;
 pub mod names;

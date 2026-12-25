@@ -122,7 +122,7 @@ pub use events::{
     multi_window_view_scroll, multi_window_view_tick, notification_center_dismiss,
     notification_center_press, notification_center_refresh_async, notification_center_scroll,
     osd_begin_fade, osd_finish_hide, tray_panel_click, tray_panel_deactivate, tray_panel_hover,
-    tray_panel_leave, tray_panel_menu_tick, tray_panel_ready,
+    tray_panel_leave, tray_panel_menu_tick, tray_panel_ready, tray_panel_refresh_tick,
 };
 pub(crate) use input::primary_button_down;
 pub use lifecycle::{request_quit, run};

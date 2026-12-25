@@ -886,6 +886,7 @@ pub(super) unsafe extern "system" fn wndproc(
             app.start_menu_bar()?;
             let _ = app.check_low_battery();
             app.sync_shake_cursor();
+            app.sync_mac_cursor();
             Ok(())
         }),
         CURSOR_SHAKE => with_app("agitar cursor", App::cursor_locate_shake),
@@ -1389,6 +1390,10 @@ pub fn tray_panel_ready() {
 
 pub fn tray_panel_menu_tick() {
     with_app("vigilar menú de iconos ocultos", App::tray_panel_menu_tick);
+}
+
+pub fn tray_panel_refresh_tick() {
+    with_app("actualizar iconos ocultos", App::tray_panel_refresh_tick);
 }
 
 pub fn battery_alert_hover(x: f32, y: f32) {

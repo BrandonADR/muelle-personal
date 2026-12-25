@@ -310,10 +310,36 @@ pub struct Config {
     /// Sensitivity (1..=10) for Shake Mouse Pointer to Locate; lower requires
     /// more vigorous shaking, higher triggers more easily.
     pub shake_to_locate_sensitivity: u8,
+    /// Replaces Windows system cursors with crisp procedural macOS-style pointers
+    /// at runtime (automatically restored when turned off or on exit).
+    pub mac_cursor: bool,
+    /// Logical pixel size (`24..=64`) for the macOS-style system pointer.
+    pub mac_cursor_size: u32,
+    /// Visual palette for the macOS-style system pointer (`classic`, `light`, `accent`).
+    pub mac_cursor_style: MacCursorStyle,
+    /// Whether the macOS-style system pointer renders a soft drop shadow.
+    pub mac_cursor_shadow: bool,
     // Retired switches, whose saved values are ignored: the attention
     // indicator follows Windows' own "Show badges on taskbar apps"; icons
     // always bounce for attention; window previews always have a close
     // button.
+}
+
+/// Allowed pixel sizes for the macOS-style system cursor.
+pub const MAC_CURSOR_SIZE_RANGE: (u32, u32) = (24, 64);
+
+/// Visual palette for the macOS-style system cursor.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MacCursorStyle {
+    /// Inverted white pointer with dark border.
+    Light,
+    /// Windows accent-colored fill with crisp white border.
+    Accent,
+    /// Iconic macOS black pointer with crisp white border.
+    #[default]
+    #[serde(other)]
+    Classic,
 }
 
 /// Pinned apps the user gathered in one dock icon by dropping one on
@@ -860,6 +886,9 @@ impl Config {
             .clamp(DOCK_WINDOW_GAP_RANGE.0, DOCK_WINDOW_GAP_RANGE.1);
         self.dock_blur = self.dock_blur.clamp(DOCK_BLUR_RANGE.0, DOCK_BLUR_RANGE.1);
         self.shake_to_locate_sensitivity = self.shake_to_locate_sensitivity.clamp(1, 10);
+        self.mac_cursor_size = self
+            .mac_cursor_size
+            .clamp(MAC_CURSOR_SIZE_RANGE.0, MAC_CURSOR_SIZE_RANGE.1);
         self.dock_monitor = self.dock_monitor.filter(|id| {
             !id.trim().is_empty() && id.len() <= 512 && !id.chars().any(char::is_control)
         });
@@ -1084,6 +1113,10 @@ impl Default for Config {
             low_battery_alert: true,
             shake_to_locate: true,
             shake_to_locate_sensitivity: 5,
+            mac_cursor: false,
+            mac_cursor_size: 32,
+            mac_cursor_style: MacCursorStyle::Classic,
+            mac_cursor_shadow: true,
         }
     }
 }

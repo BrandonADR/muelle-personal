@@ -472,5 +472,16 @@
     "shakeToLocateSensitivity":  "Sensibilité de secousse",
     "shakeToLocateSensitivityHint":  "Des valeurs plus basses nécessitent un mouvement plus vif ; des valeurs plus élevées déclenchent plus facilement.",
     "dockBlur":  "Flou du dock",
-    "dockBlurHint":  "Réduit le flou et le fond du dock jusqu\u0027à le rendre totalement transparent (0 %)."
+    "dockBlurHint":  "Réduit le flou et le fond du dock jusqu\u0027à le rendre totalement transparent (0 %).",
+    "macCursor":  "macOS-style mouse pointer",
+    "macCursorHint":  "Replaces Windows system cursors with crisp macOS-style pointers. Automatically restores Windows cursors when disabled or when Muelle closes.",
+    "macCursorStyle":  "Pointer style",
+    "macCursorStyleHint":  "Choose between classic macOS black with white outline, light, or your Windows accent color.",
+    "macCursorStyleClassic":  "Classic (black)",
+    "macCursorStyleLight":  "Light (white)",
+    "macCursorStyleAccent":  "Accent color",
+    "macCursorSize":  "Pointer size",
+    "macCursorSizeHint":  "Adjust the on-screen size of the macOS pointer.",
+    "macCursorShadow":  "Pointer shadow",
+    "macCursorShadowHint":  "Adds a soft drop shadow beneath the pointer for better contrast."
 }

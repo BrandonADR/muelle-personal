@@ -559,6 +559,7 @@ pub fn run() -> Result<()> {
     }
     // Start opened on another display goes back where Windows keeps it.
     muelle_shell::launcher::restore_start_menu();
+    muelle_shell::mac_cursor::restore();
     let taking_over = APP.with_borrow_mut(|app| {
         app.as_mut().and_then(|app| {
             app.restore_transitions();

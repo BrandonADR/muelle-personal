@@ -472,5 +472,16 @@
     "shakeToLocateSensitivity":  "摇动灵敏度",
     "shakeToLocateSensitivityHint":  "数值越低需要更用力摇动；数值越高越容易触发。",
     "dockBlur":  "Dock 模糊度",
-    "dockBlurHint":  "降低 Dock 的模糊与背景不透明度，0% 时完全透明。"
+    "dockBlurHint":  "降低 Dock 的模糊与背景不透明度，0% 时完全透明。",
+    "macCursor":  "macOS-style mouse pointer",
+    "macCursorHint":  "Replaces Windows system cursors with crisp macOS-style pointers. Automatically restores Windows cursors when disabled or when Muelle closes.",
+    "macCursorStyle":  "Pointer style",
+    "macCursorStyleHint":  "Choose between classic macOS black with white outline, light, or your Windows accent color.",
+    "macCursorStyleClassic":  "Classic (black)",
+    "macCursorStyleLight":  "Light (white)",
+    "macCursorStyleAccent":  "Accent color",
+    "macCursorSize":  "Pointer size",
+    "macCursorSizeHint":  "Adjust the on-screen size of the macOS pointer.",
+    "macCursorShadow":  "Pointer shadow",
+    "macCursorShadowHint":  "Adds a soft drop shadow beneath the pointer for better contrast."
 }

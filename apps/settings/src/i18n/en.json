@@ -472,5 +472,16 @@
     "shakeToLocateSensitivity":  "Shake sensitivity",
     "shakeToLocateSensitivityHint":  "Lower values require a stronger shake; higher values trigger more easily.",
     "dockBlur":  "Dock blur",
-    "dockBlurHint":  "Lower the dock\u0027s blur and glass surface down to completely transparent (0%)."
+    "dockBlurHint":  "Lower the dock\u0027s blur and glass surface down to completely transparent (0%).",
+    "macCursor":  "macOS-style mouse pointer",
+    "macCursorHint":  "Replaces Windows system cursors with crisp macOS-style pointers. Automatically restores Windows cursors when disabled or when Muelle closes.",
+    "macCursorStyle":  "Pointer style",
+    "macCursorStyleHint":  "Choose between classic macOS black with white outline, light, or your Windows accent color.",
+    "macCursorStyleClassic":  "Classic (black)",
+    "macCursorStyleLight":  "Light (white)",
+    "macCursorStyleAccent":  "Accent color",
+    "macCursorSize":  "Pointer size",
+    "macCursorSizeHint":  "Adjust the on-screen size of the macOS pointer.",
+    "macCursorShadow":  "Pointer shadow",
+    "macCursorShadowHint":  "Adds a soft drop shadow beneath the pointer for better contrast."
 }

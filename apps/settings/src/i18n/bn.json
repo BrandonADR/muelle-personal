@@ -472,5 +472,16 @@
     "shakeToLocateSensitivity":  "নাড়ানোর সংবেদনশীলতা",
     "shakeToLocateSensitivityHint":  "কম মানে বেশি জোরে নাড়াতে হবে; বেশি মানে সহজেই চালু হবে।",
     "dockBlur":  "ডক ব্লার",
-    "dockBlurHint":  "ডকের ব্লার ও ব্যাকগ্রাউন্ড কমান (০%-এ সম্পূর্ণ স্বচ্ছ)।"
+    "dockBlurHint":  "ডকের ব্লার ও ব্যাকগ্রাউন্ড কমান (০%-এ সম্পূর্ণ স্বচ্ছ)।",
+    "macCursor":  "macOS-style mouse pointer",
+    "macCursorHint":  "Replaces Windows system cursors with crisp macOS-style pointers. Automatically restores Windows cursors when disabled or when Muelle closes.",
+    "macCursorStyle":  "Pointer style",
+    "macCursorStyleHint":  "Choose between classic macOS black with white outline, light, or your Windows accent color.",
+    "macCursorStyleClassic":  "Classic (black)",
+    "macCursorStyleLight":  "Light (white)",
+    "macCursorStyleAccent":  "Accent color",
+    "macCursorSize":  "Pointer size",
+    "macCursorSizeHint":  "Adjust the on-screen size of the macOS pointer.",
+    "macCursorShadow":  "Pointer shadow",
+    "macCursorShadowHint":  "Adds a soft drop shadow beneath the pointer for better contrast."
 }

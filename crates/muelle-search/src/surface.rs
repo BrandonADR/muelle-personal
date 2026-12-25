@@ -3,13 +3,15 @@
 
 use std::cell::Cell;
 
+use muelle_config::{Glass, Material};
 use windows::Foundation::{IClosable, Size, TimeSpan};
 use windows::Graphics::DirectX::{DirectXAlphaMode, DirectXPixelFormat};
 use windows::Graphics::SizeInt32;
+use windows::UI::Color;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::{
-    CompositionDrawingSurface, CompositionRoundedRectangleGeometry, Compositor, ContainerVisual,
-    SpriteVisual,
+    CompositionColorSpace, CompositionDrawingSurface, CompositionRoundedRectangleGeometry,
+    CompositionSpriteShape, Compositor, ContainerVisual, ShapeVisual, SpriteVisual,
 };
 use windows::Win32::Foundation::{HMODULE, HWND, POINT};
 use windows::Win32::Graphics::Direct2D::{
@@ -39,16 +41,115 @@ const SPRUNG: f32 = 1.13;
 const LIFTED: f32 = 1.09;
 const POP_MS: u32 = 340;
 
+/// Compositor-level floating glass surface parameters matching
+/// `Theme::floating_panel` in the dock (`apps/dock/src/scene.rs`).
+#[derive(Clone, Copy, PartialEq)]
+pub struct PanelMaterial {
+    /// Whether this frame draws a floating glass panel (Start Menu panel or
+    /// Spotlight window). False for full-screen Launchpad mode.
+    pub floating: bool,
+    pub material: Material,
+    pub dark: bool,
+    pub glass: Glass,
+    /// Relative tint density (`1.0` at default opacity setting).
+    pub opacity: f32,
+}
+
+const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color {
+    Color {
+        A: a,
+        R: r,
+        G: g,
+        B: b,
+    }
+}
+
+/// Highlights at opposing edges and a quiet centre approximate curved glass,
+/// matching `scene::LENS_COATING` in the dock.
+const LENS_COATING: [(f32, Color); 5] = [
+    (0.0, rgba(255, 255, 255, 76)),
+    (0.22, rgba(255, 255, 255, 12)),
+    (0.48, rgba(255, 255, 255, 0)),
+    (0.76, rgba(0, 0, 0, 24)),
+    (1.0, rgba(255, 255, 255, 48)),
+];
+
+/// Resolves `(tint, sheen, lens, rim)` matching `Theme::floating_panel_surface`
+/// and `Theme::new` in `apps/dock/src/scene.rs`.
+fn floating_surface(panel: PanelMaterial) -> (Color, u8, bool, [u8; 4]) {
+    let light = !panel.dark;
+    let translucent = panel.glass.is_translucent();
+    let rim = match (panel.material, light) {
+        (Material::Standard, _) => [150, 40, 30, 105],
+        (Material::Frosted, true) => [190, 60, 50, 135],
+        (Material::Frosted, false) => [115, 35, 28, 90],
+        (Material::Clear, _) => [235, 80, 60, 190],
+        (Material::LiquidGlass, _) if !translucent => [100, 30, 25, 70],
+        (Material::LiquidGlass, true) => [245, 95, 25, 220],
+        (Material::LiquidGlass, false) => [220, 70, 20, 185],
+    };
+    if !translucent {
+        let solid = match (panel.material, light) {
+            (Material::Standard, true) => rgba(226, 226, 228, 255),
+            (Material::Standard, false) => rgba(44, 44, 46, 255),
+            (Material::Frosted, true) => rgba(236, 238, 242, 255),
+            (Material::Frosted, false) => rgba(40, 44, 52, 255),
+            (Material::Clear, _) => rgba(38, 40, 46, 255),
+            (Material::LiquidGlass, true) => rgba(230, 234, 240, 255),
+            (Material::LiquidGlass, false) => rgba(34, 40, 50, 255),
+        };
+        return (solid, 0, false, rim);
+    }
+    let (base_tint, sheen) = if panel.glass.has_backdrop() {
+        match (panel.material, light) {
+            (Material::Standard, true) => (rgba(246, 246, 248, 152), 28),
+            (Material::Standard, false) => (rgba(32, 32, 36, 136), 18),
+            (Material::Frosted, true) => (rgba(248, 250, 253, 198), 34),
+            (Material::Frosted, false) => (rgba(34, 38, 46, 194), 22),
+            (Material::Clear, _) => (rgba(24, 26, 32, 46), 56),
+            (Material::LiquidGlass, true) => (rgba(245, 249, 255, 68), 76),
+            (Material::LiquidGlass, false) => (rgba(22, 28, 38, 80), 60),
+        }
+    } else {
+        match (panel.material, light) {
+            (Material::Standard, true) => (rgba(246, 246, 248, 224), 28),
+            (Material::Standard, false) => (rgba(32, 32, 36, 218), 18),
+            (Material::Frosted, true) => (rgba(248, 250, 253, 236), 34),
+            (Material::Frosted, false) => (rgba(34, 38, 46, 232), 22),
+            (Material::Clear, _) => (rgba(24, 26, 32, 184), 56),
+            (Material::LiquidGlass, true) => (rgba(245, 249, 255, 206), 76),
+            (Material::LiquidGlass, false) => (rgba(22, 28, 38, 208), 60),
+        }
+    };
+    let scaled_a = (f32::from(base_tint.A) * panel.opacity)
+        .round()
+        .clamp(24.0, 248.0) as u8;
+    let tint = Color {
+        A: scaled_a,
+        ..base_tint
+    };
+    (tint, sheen, panel.material == Material::LiquidGlass, rim)
+}
+
 pub struct Surface {
     target: DesktopWindowTarget,
     root: ContainerVisual,
+    clipped: ContainerVisual,
     backdrop: SpriteVisual,
+    tint: SpriteVisual,
+    lens: SpriteVisual,
+    sheen: SpriteVisual,
     content: SpriteVisual,
     outline: CompositionRoundedRectangleGeometry,
+    rim: ShapeVisual,
+    rim_geometry: CompositionRoundedRectangleGeometry,
+    rim_shape: CompositionSpriteShape,
     /// What the visuals were last given, to change them only when they differ.
     size: (i32, i32),
+    scale: f32,
     corner_radius: f32,
     backdrop_visible: bool,
+    panel_material: Option<PanelMaterial>,
     base: Layer,
     /// The launcher's page and the one it is replacing, above the rest.
     pages: [(SpriteVisual, Layer); 2],
@@ -104,40 +205,75 @@ impl Surface {
         };
         let base = layer()?;
         let root = compositor.CreateContainerVisual()?;
+        let clipped = compositor.CreateContainerVisual()?;
         let outline = compositor.CreateRoundedRectangleGeometry()?;
-        root.SetClip(&compositor.CreateGeometricClipWithGeometry(&outline)?)?;
+        clipped.SetClip(&compositor.CreateGeometricClipWithGeometry(&outline)?)?;
         let backdrop = compositor.CreateSpriteVisual()?;
         backdrop.SetBrush(&compositor.CreateHostBackdropBrush()?)?;
+        let tint = compositor.CreateSpriteVisual()?;
+        tint.SetIsVisible(false)?;
+        let lens = compositor.CreateSpriteVisual()?;
+        let lens_brush = compositor.CreateLinearGradientBrush()?;
+        lens_brush.SetStartPoint(Vector2::new(0.5, 0.0))?;
+        lens_brush.SetEndPoint(Vector2::new(0.5, 1.0))?;
+        let lens_stops = lens_brush.ColorStops()?;
+        for (at, color) in LENS_COATING {
+            lens_stops.Append(&compositor.CreateColorGradientStopWithOffsetAndColor(at, color)?)?;
+        }
+        lens.SetBrush(&lens_brush)?;
+        lens.SetIsVisible(false)?;
+        let sheen = compositor.CreateSpriteVisual()?;
+        sheen.SetIsVisible(false)?;
         let content = compositor.CreateSpriteVisual()?;
         content.SetBrush(&compositor.CreateSurfaceBrushWithSurface(&base.drawing)?)?;
-        root.Children()?.InsertAtTop(&backdrop)?;
-        root.Children()?.InsertAtTop(&content)?;
+        let clipped_children = clipped.Children()?;
+        clipped_children.InsertAtTop(&backdrop)?;
+        clipped_children.InsertAtTop(&tint)?;
+        clipped_children.InsertAtTop(&lens)?;
+        clipped_children.InsertAtTop(&sheen)?;
+        clipped_children.InsertAtTop(&content)?;
         let page = || -> Result<(SpriteVisual, Layer)> {
             let layer = layer()?;
             let visual = compositor.CreateSpriteVisual()?;
             visual.SetBrush(&compositor.CreateSurfaceBrushWithSurface(&layer.drawing)?)?;
             visual.SetIsVisible(false)?;
-            root.Children()?.InsertAtTop(&visual)?;
+            clipped_children.InsertAtTop(&visual)?;
             Ok((visual, layer))
         };
         let lift = page()?;
         let pages = [page()?, page()?];
+        let rim_geometry = compositor.CreateRoundedRectangleGeometry()?;
+        let rim_shape = compositor.CreateSpriteShapeWithGeometry(&rim_geometry)?;
+        let rim = compositor.CreateShapeVisual()?;
+        rim.Shapes()?.Append(&rim_shape)?;
+        rim.SetIsVisible(false)?;
+        root.Children()?.InsertAtTop(&clipped)?;
+        root.Children()?.InsertAtTop(&rim)?;
         // SAFETY: `window` is our own and outlives this target.
         let target = unsafe {
             compositor
                 .cast::<ICompositorDesktopInterop>()?
-                .CreateDesktopWindowTarget(window, false)?
+                .CreateDesktopWindowTarget(window, true)?
         };
         target.SetRoot(&root)?;
         Ok(Self {
             target,
             root,
+            clipped,
             backdrop,
+            tint,
+            lens,
+            sheen,
             content,
             outline,
+            rim,
+            rim_geometry,
+            rim_shape,
             size: (0, 0),
+            scale: 0.0,
             corner_radius: -1.0,
             backdrop_visible: true,
+            panel_material: None,
             base,
             pages,
             current: Cell::new(0),
@@ -203,27 +339,103 @@ impl Surface {
         scale: f32,
         radius: f32,
         backdrop: bool,
+        panel: PanelMaterial,
         paint: impl FnOnce(&ID2D1RenderTarget) -> Result<()>,
     ) -> Result<()> {
-        if (width, height) != self.size {
+        let size_changed = (width, height) != self.size;
+        let scale_changed = (scale - self.scale).abs() > f32::EPSILON;
+        let corner_radius = radius * scale;
+        let radius_changed = (corner_radius - self.corner_radius).abs() > f32::EPSILON;
+        if size_changed {
             let size = Vector2::new(width as f32, height as f32);
             self.root.SetSize(size)?;
+            self.clipped.SetSize(size)?;
             self.backdrop.SetSize(size)?;
+            self.tint.SetSize(size)?;
+            self.lens.SetSize(size)?;
+            self.sheen.SetSize(size)?;
             self.content.SetSize(size)?;
             self.outline.SetSize(size)?;
+            self.rim.SetSize(size)?;
             self.size = (width, height);
         }
         if backdrop != self.backdrop_visible {
             self.backdrop.SetIsVisible(backdrop)?;
             self.backdrop_visible = backdrop;
         }
-        let corner_radius = radius * scale;
-        if (corner_radius - self.corner_radius).abs() > f32::EPSILON {
+        if radius_changed {
             self.outline
                 .SetCornerRadius(Vector2::new(corner_radius, corner_radius))?;
             self.corner_radius = corner_radius;
         }
+        if size_changed || scale_changed || radius_changed {
+            let stroke = scale.max(1.0);
+            let half = stroke / 2.0;
+            self.rim_geometry.SetOffset(Vector2::new(half, half))?;
+            self.rim_geometry.SetSize(Vector2::new(
+                (width as f32 - stroke).max(0.0),
+                (height as f32 - stroke).max(0.0),
+            ))?;
+            let rim_r = (corner_radius - half).max(0.0);
+            self.rim_geometry
+                .SetCornerRadius(Vector2::new(rim_r, rim_r))?;
+            self.rim_shape.SetStrokeThickness(stroke)?;
+            self.scale = scale;
+        }
+        if self.panel_material != Some(panel) {
+            self.apply_panel_material(panel)?;
+            self.panel_material = Some(panel);
+        }
         self.base.draw((width, height), scale, paint)
+    }
+
+    fn apply_panel_material(&self, panel: PanelMaterial) -> Result<()> {
+        if !panel.floating {
+            self.tint.SetIsVisible(false)?;
+            self.lens.SetIsVisible(false)?;
+            self.sheen.SetIsVisible(false)?;
+            self.rim.SetIsVisible(false)?;
+            return Ok(());
+        }
+        let compositor = self.root.Compositor()?;
+        let (tint_color, sheen_alpha, show_lens, rim_alphas) = floating_surface(panel);
+        self.tint
+            .SetBrush(&compositor.CreateColorBrushWithColor(tint_color)?)?;
+        self.tint.SetIsVisible(true)?;
+        self.lens.SetIsVisible(show_lens)?;
+        if sheen_alpha > 0 {
+            let sheen_brush = compositor.CreateLinearGradientBrush()?;
+            sheen_brush.SetStartPoint(Vector2::new(0.5, 0.0))?;
+            sheen_brush.SetEndPoint(Vector2::new(0.5, 1.0))?;
+            let stops = sheen_brush.ColorStops()?;
+            stops.Append(&compositor.CreateColorGradientStopWithOffsetAndColor(
+                0.0,
+                rgba(255, 255, 255, sheen_alpha),
+            )?)?;
+            let falloff = if show_lens { 0.22 } else { 0.55 };
+            stops.Append(
+                &compositor
+                    .CreateColorGradientStopWithOffsetAndColor(falloff, rgba(255, 255, 255, 0))?,
+            )?;
+            self.sheen.SetBrush(&sheen_brush)?;
+            self.sheen.SetIsVisible(true)?;
+        } else {
+            self.sheen.SetIsVisible(false)?;
+        }
+        let rim_brush = compositor.CreateLinearGradientBrush()?;
+        rim_brush.SetStartPoint(Vector2::new(0.0, 0.0))?;
+        rim_brush.SetEndPoint(Vector2::new(1.0, 1.0))?;
+        rim_brush.SetInterpolationSpace(CompositionColorSpace::RgbLinear)?;
+        let rim_stops = rim_brush.ColorStops()?;
+        for (at, alpha) in [0.0, 0.35, 0.65, 1.0].into_iter().zip(rim_alphas) {
+            rim_stops.Append(
+                &compositor
+                    .CreateColorGradientStopWithOffsetAndColor(at, rgba(255, 255, 255, alpha))?,
+            )?;
+        }
+        self.rim_shape.SetStrokeBrush(&rim_brush)?;
+        self.rim.SetIsVisible(true)?;
+        Ok(())
     }
 
     /// Rebinds the DWM host backdrop brush so a stale brush after hiding or
@@ -393,5 +605,52 @@ impl Drop for Surface {
         if let Ok(closable) = self.target.cast::<IClosable>() {
             let _ = closable.Close();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn liquid_glass_floating_surface_matches_dock_panels() {
+        let light = PanelMaterial {
+            floating: true,
+            material: Material::LiquidGlass,
+            dark: false,
+            glass: Glass::Blurred,
+            opacity: 1.0,
+        };
+        let (tint, sheen, lens, rim) = floating_surface(light);
+        assert_eq!((tint.R, tint.G, tint.B, tint.A), (245, 249, 255, 68));
+        assert_eq!(sheen, 76);
+        assert!(lens);
+        assert_eq!(rim, [245, 95, 25, 220]);
+
+        let dark = PanelMaterial {
+            dark: true,
+            ..light
+        };
+        let (tint, sheen, lens, rim) = floating_surface(dark);
+        assert_eq!((tint.R, tint.G, tint.B, tint.A), (22, 28, 38, 80));
+        assert_eq!(sheen, 60);
+        assert!(lens);
+        assert_eq!(rim, [220, 70, 20, 185]);
+    }
+
+    #[test]
+    fn solid_floating_surface_disables_lens_and_sheen() {
+        let solid = PanelMaterial {
+            floating: true,
+            material: Material::LiquidGlass,
+            dark: true,
+            glass: Glass::Solid,
+            opacity: 1.0,
+        };
+        let (tint, sheen, lens, rim) = floating_surface(solid);
+        assert_eq!(tint.A, 255);
+        assert_eq!(sheen, 0);
+        assert!(!lens);
+        assert_eq!(rim, [100, 30, 25, 70]);
     }
 }
