@@ -1,5 +1,6 @@
 //! The window as the full-screen launcher.
 
+use std::collections::HashSet;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -78,6 +79,9 @@ pub(super) fn spawn_start_reader(window: HWND, message: u32) -> (Sender<()>, Rec
     });
     (requests, views)
 }
+
+/// How many apps of the list, after the pinned ones, show on the first page.
+const FIRST_PAGE: usize = 40;
 
 /// One notch of a mouse wheel.
 const NOTCH: i32 = 120;
@@ -166,6 +170,8 @@ impl App {
             return Action::None;
         };
         self.start = view;
+        // Start's pins and recent files are part of the first page.
+        self.preload_icons();
         let recommended = self.recommended();
         let Some(launch) = &mut self.launch else {
             return Action::None;
@@ -175,18 +181,60 @@ impl App {
         Action::Redraw
     }
 
-    /// Reads the launcher's icons before it is first opened, so they do not
-    /// pop in one by one.
+    /// Reads the icons of the launcher's first page before it is first opened,
+    /// so that page does not pop in one by one. The rest are read on opening.
     pub(super) fn preload_icons(&mut self) {
         if !self.config.launchpad() {
             return;
         }
-        for app in launchpad::all_apps(&self.apps) {
-            let key = launchpad::large(&app.target);
+        for key in self.first_page_icons() {
             if self.icons_requested.insert(key.clone()) {
                 let _ = self.icon_requests.send(key);
             }
         }
+    }
+
+    /// Lets go of the icons beyond the first page, which the next opening
+    /// reads again.
+    pub(super) fn forget_launcher_icons(&mut self) {
+        self.launch = None;
+        let kept = if self.config.launchpad() {
+            self.first_page_icons()
+        } else {
+            Vec::new()
+        };
+        let kept: HashSet<String> = kept.into_iter().collect();
+        let stays = |key: &str| !key.starts_with(launchpad::LARGE) || kept.contains(key);
+        self.renderer.retain_icons(stays);
+        self.icons_requested.retain(|key| stays(key));
+    }
+
+    /// The icons seen on opening: the recommended files, the pinned apps and
+    /// the start of the list.
+    fn first_page_icons(&self) -> Vec<String> {
+        let mut apps = launchpad::all_apps(&self.apps);
+        apps.retain(|app| !self.hidden.contains(&app.target));
+        let pinned = self.pinned_entries(&apps);
+        self.start
+            .recent
+            .iter()
+            .chain(&pinned)
+            .chain(apps.iter().take(FIRST_PAGE))
+            .map(|entry| launchpad::large(&entry.target))
+            .collect()
+    }
+
+    /// The apps under "Pinned": Start's own, as Start shows them, unless the
+    /// user has chosen others.
+    fn pinned_entries(&self, apps: &[Entry]) -> Vec<Entry> {
+        let suggested: Vec<String> = self.start.pins.clone().unwrap_or_else(|| {
+            self.dock_pins
+                .iter()
+                .cloned()
+                .chain(USUAL.iter().map(|id| (*id).to_string()))
+                .collect()
+        });
+        self.pins.entries(apps, &suggested)
     }
 
     /// Brings the launcher's lists up to date with the index.
@@ -199,15 +247,13 @@ impl App {
             let hidden = &self.hidden;
             launch.apps.retain(|app| !hidden.contains(&app.target));
         }
-        // Start's own pins, as Start shows them.
-        let suggested: Vec<String> = self.start.pins.clone().unwrap_or_else(|| {
-            self.dock_pins
-                .iter()
-                .cloned()
-                .chain(USUAL.iter().map(|id| (*id).to_string()))
-                .collect()
-        });
-        launch.pinned = self.pins.entries(&launch.apps, &suggested);
+        let Some(pinned) = self.launch.as_ref().map(|l| self.pinned_entries(&l.apps)) else {
+            return;
+        };
+        let Some(launch) = &mut self.launch else {
+            return;
+        };
+        launch.pinned = pinned;
         // The few recommended files first, so they are not kept waiting.
         let wanted: Vec<String> = launch
             .recommended

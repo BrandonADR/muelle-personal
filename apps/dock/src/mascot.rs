@@ -38,8 +38,9 @@ use windows::{
         System::{LibraryLoader::GetModuleHandleW, WinRT::Composition::ICompositorDesktopInterop},
         UI::WindowsAndMessaging::{
             CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, SW_SHOWNOACTIVATE,
-            ShowWindow, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-            WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+            SetWindowDisplayAffinity, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WNDCLASSW, WS_EX_LAYERED,
+            WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+            WS_EX_TRANSPARENT, WS_POPUP,
         },
     },
     core::{HSTRING, Interface, h, w},
@@ -1580,7 +1581,7 @@ impl Mascot {
         } = placement::Geometry::new(character, place, scale);
         let script = Script::new(act, turn.width, crab.0);
 
-        let hwnd = create_window(rect, None)?;
+        let hwnd = create_window(rect, None, matches!(place, Place::Along { .. }))?;
         let built = || -> Result<(DesktopWindowTarget, ContainerVisual, SpriteVisual)> {
             // SAFETY: `hwnd` is the live window created above.
             let target = unsafe {
@@ -1921,7 +1922,7 @@ fn sprite(gfx: &Gfx, image: &IconImage) -> Result<SpriteVisual> {
 
 /// `owner`, when given, keeps the window above it (the menu bar, which
 /// raises itself whenever it redraws).
-fn create_window(rect: RECT, owner: Option<HWND>) -> Result<HWND> {
+fn create_window(rect: RECT, owner: Option<HWND>, exclude_from_capture: bool) -> Result<HWND> {
     static CLASS: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     let class = w!("MuelleMascot");
     // SAFETY: The class is registered once; the window is destroyed by
@@ -1937,7 +1938,7 @@ fn create_window(rect: RECT, owner: Option<HWND>) -> Result<HWND> {
             });
         });
         // Click-through: the crab never takes a click from what is under it.
-        Ok(CreateWindowExW(
+        let hwnd = CreateWindowExW(
             WS_EX_LAYERED
                 | WS_EX_TRANSPARENT
                 | WS_EX_NOREDIRECTIONBITMAP
@@ -1955,7 +1956,11 @@ fn create_window(rect: RECT, owner: Option<HWND>) -> Result<HWND> {
             None,
             Some(instance.into()),
             None,
-        )?)
+        )?;
+        if exclude_from_capture {
+            let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+        }
+        Ok(hwnd)
     }
 }
 

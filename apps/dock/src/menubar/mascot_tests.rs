@@ -20,6 +20,7 @@ fn at(percent: Option<u8>) -> Snapshot {
                 resets_at: None,
             }],
             fetched_at: None,
+            antigravity: false,
             local_account: None,
         };
     }

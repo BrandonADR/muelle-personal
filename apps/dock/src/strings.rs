@@ -73,6 +73,15 @@ pub struct Strings {
     pub island_hide_player: &'static str,
     pub island_hide_usage: &'static str,
     pub island_settings: &'static str,
+    pub shelf_title: &'static str,
+    pub shelf_drop: &'static str,
+    pub shelf_limit: &'static str,
+    pub shelf_clear: &'static str,
+    pub shelf_copying: &'static str,
+    pub shelf_too_large: &'static str,
+    pub shelf_full: &'static str,
+    pub shelf_folder: &'static str,
+    pub shelf_failed: &'static str,
     /// A Dock item's tile (#195): the item that opens the colors, then the
     /// colors' menu.
     pub icon_color: &'static str,
@@ -81,13 +90,15 @@ pub struct Strings {
     pub icon_color_none: &'static str,
     /// The names of `tiles::PALETTE`, in its order.
     pub tile_colors: [&'static str; 10],
-    /// The menu bar's speaker menu: its two lists and Windows' sound page.
+    /// The menu bar's speaker menu: its two lists, volume mixer and Windows' sound page.
     pub sound_output: &'static str,
     pub sound_input: &'static str,
+    pub volume_mixer: &'static str,
     pub sound_settings: &'static str,
     /// The battery's menu: Windows' power modes, in `PowerMode::ALL` order.
     pub power_mode: &'static str,
     pub power_modes: [&'static str; 3],
+    pub battery_saver: &'static str,
     pub battery_settings: &'static str,
     pub keyboard: &'static str,
     pub jump_pinned: &'static str,

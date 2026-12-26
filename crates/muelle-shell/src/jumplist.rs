@@ -68,7 +68,6 @@ pub const ICON_SIZE: u32 = 32;
 const MAX_ITEMS: usize = 10;
 /// The longest label kept, as one menu row.
 const MAX_LABEL: usize = 260;
-const EXPLORER_APP_ID: &str = "Microsoft.Windows.Explorer";
 
 const CLSID_APPLICATION_RESOLVER: GUID = GUID::from_u128(0x660b90c8_73a9_4b58_8cae_355b7f55341b);
 const CLSID_AUTOMATIC_DESTINATION_LIST: GUID =
@@ -275,7 +274,7 @@ pub fn app_id(id: &str, window: Option<isize>) -> Option<String> {
             .map(|windir| format!("{windir}\\explorer.exe"))
             .is_ok_and(|explorer| explorer.eq_ignore_ascii_case(id));
         if explorer {
-            return Some(EXPLORER_APP_ID.to_owned());
+            return Some(crate::pins::EXPLORER_APP_ID.to_owned());
         }
         // A program's shortcut can give it its own identity (a browser's).
         if let Some(link) = pins::shortcut_for_program(id)

@@ -275,6 +275,8 @@ impl App {
             widgets: Vec::new(),
             weather_compact: false,
             tiles: self.icon_tiles(),
+            explorer_icon: self.config.explorer_icon,
+            start_icon: self.config.start_icon,
             entries: self.entries_on_display(monitor.screen),
         };
         if self.dock_mirrors[index]

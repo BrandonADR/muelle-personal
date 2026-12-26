@@ -16,6 +16,64 @@ copia la sección de la versión que se publica a la release de GitHub.
 
 - 
 
+## [0.1.42]
+
+### English
+
+- **Stability & Startup**: Fast startup with cached icons, deferred taskbar pin
+  sync, Store app package-family detection, lock screen backdrop recovery,
+  on-disk executable casing for Telegram/AyuGram, File Explorer duplicate pin
+  migration, non-blocking Jump Lists, OpenCode 2.6.3+ detection, and hardened
+  Antigravity `agy CLI` quota tracking with daemon fallback.
+- **Window & Desktop Protection**: Multi-monitor desktop icon protection,
+  cold-start taskbar auto-hide persistence, smart-hide desktop click fix,
+  zero-DLL Genie stand-in host, smooth icon edges, blank tray icon fallback,
+  and Launchpad lazy icon loading.
+- **Tray, DND & File Shelf**: Keep running dots and End Task for pinned
+  hidden-to-tray apps (Discord, Steam, WeChat), crossed-out notification bell
+  on Do Not Disturb, drag-to-reorder tray icons in the menu bar, and the menu
+  bar File Shelf for temporary drag-and-drop copies.
+- **Dock, Folders & Visual Options**: Unlimited Fan folder view with native
+  drag-out file previews (`SHDoDragDrop`), multiple shortcuts folders, dock
+  bounce/peek on unread badge increase, bottom-right Show Desktop corner,
+  volume mixer & Battery Saver toggle, expanded USB accessory/keyboard battery
+  support, and new Settings options for File Explorer (Finder icon), Start
+  (logo only), tiled icon scale (`75–125%`), glass Weather card, and dark
+  island popups.
+- **Installer**: Automatically closes `muelle-settings.exe` before replacing
+  files on update.
+
+### Español
+
+- **Estabilidad y Arranque**: Arranque rápido con iconos en caché,
+  sincronización diferida de anclajes de la barra de tareas, detección rápida
+  de apps de la Tienda, recuperación de fondo tras pantalla de bloqueo,
+  conservación de mayúsculas en rutas de ejecutables (Telegram/AyuGram),
+  migración de anclaje duplicado del Explorador, Jump Lists sin bloqueos,
+  detección de OpenCode 2.6.3+ y monitoreo endurecido de cuota de Antigravity
+  vía `agy CLI` con fallback al daemon.
+- **Protección de Escritorio y Ventanas**: Protección de iconos de escritorio
+  en multimonitor, persistencia del auto-ocultado de la barra de tareas en
+  arranque en frío, corrección de clic en escritorio con ocultación
+  inteligente, stand-in del efecto Genio sin inyección de DLL, bordes suaves en
+  iconos, fallback para iconos en blanco de la bandeja y carga diferida en
+  Launchpad.
+- **Bandeja, No Molestar y Estantería (File Shelf)**: Punto activo,
+  restauración directa y *Finalizar tarea* para apps ancladas ocultas en la
+  bandeja (Discord, Steam, WeChat), campana tachada en No Molestar,
+  reordenamiento de iconos del tray por arrastre y Estantería de archivos en la
+  barra superior.
+- **Dock, Carpetas y Opciones Visuales**: Vista Abanico sin límite de elementos
+  con vista previa nativa al arrastrar archivos (`SHDoDragDrop`), múltiples
+  carpetas de accesos directos, rebote/asomo del Dock al subir badges no
+  leídos, esquina inferior derecha para mostrar el escritorio, mezclador de
+  volumen y modo Ahorro de batería, soporte ampliado de batería para accesorios
+  USB/teclados inalámbricos, y nuevas opciones en Ajustes para Explorador
+  (icono Finder), Inicio (solo logo), escala de fondos de iconos (`75–125%`),
+  tarjeta de Clima en vidrio y popups oscuros en la isla.
+- **Instalador**: Cierra `muelle-settings.exe` automáticamente al actualizar
+  para evitar bloqueos de archivo.
+
 ## [0.1.41]
 
 ### English

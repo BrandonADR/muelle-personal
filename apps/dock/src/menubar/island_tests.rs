@@ -153,6 +153,7 @@ fn each_bar_keeps_its_own_popup_clicks() {
         panel: (650, 1250),
         panel_bottom: 400,
         speaker: (0, 0),
+        shelf: (0, 0),
     };
     let monitor = HitZones {
         bar_top: 0,
@@ -162,6 +163,7 @@ fn each_bar_keeps_its_own_popup_clicks() {
         panel: (2600, 3100),
         panel_bottom: 330,
         speaker: (3600, 3620),
+        shelf: (0, 0),
     };
     set_hit_zones(1, Some(laptop));
     set_hit_zones(2, Some(monitor));
@@ -332,7 +334,7 @@ fn native_status_items_follow_windows_preferences_without_overrides() -> Result<
         charging: false,
         saver: false,
     });
-    look.accessories = [None, None];
+    look.accessories = [None; 3];
     look.status.bluetooth_on = false;
     let mut battery_width = [0.0; 2];
     for mask in 0..16 {
@@ -801,6 +803,7 @@ fn native_popup_overflow_and_layout_changes_keep_input_in_sync() -> Result<()> {
                 })
                 .collect(),
             fetched_at: Some(std::time::SystemTime::now()),
+            antigravity: false,
             local_account: None,
         };
     }
@@ -1431,6 +1434,7 @@ fn opencode_only_measured_go_appears_in_both_island_styles() -> Result<()> {
             resets_at: None,
         }],
         fetched_at: Some(std::time::SystemTime::now() - Duration::from_secs(24 * 60 * 60)),
+        antigravity: false,
         local_account: None,
     };
     let quota: Vec<_> = [300, 10_080, 43_200]
@@ -1462,6 +1466,7 @@ fn opencode_only_measured_go_appears_in_both_island_styles() -> Result<()> {
                     state: State::Ready,
                     windows: quota.clone(),
                     fetched_at: Some(std::time::SystemTime::now()),
+                    antigravity: false,
                     local_account: None,
                 };
                 bar.apply_look(&gfx, look.clone())?;
@@ -1529,7 +1534,7 @@ fn accessory_opt_out_blocks_startup_resume_and_retry() -> Result<()> {
     assert!(
         bar.look
             .as_ref()
-            .is_some_and(|look| look.accessories == [None, None])
+            .is_some_and(|look| look.accessories == [None; 3])
     );
     Ok(())
 }
@@ -1541,7 +1546,7 @@ fn accessory_status_ignores_hidden_metadata_and_hides_incomplete_readings() {
         state: State::Ready,
         ..Default::default()
     };
-    assert_eq!(accessory_readings(&snapshot), [None, None]);
+    assert_eq!(accessory_readings(&snapshot), [None; 3]);
     snapshot.devices = vec![
         Device {
             id: "mouse".into(),
@@ -1567,7 +1572,7 @@ fn accessory_status_ignores_hidden_metadata_and_hides_incomplete_readings() {
     assert!(accessory_readings(&snapshot) == before);
     for state in [State::Loading, State::Unavailable] {
         snapshot.state = state;
-        assert_eq!(accessory_readings(&snapshot), [None, None]);
+        assert_eq!(accessory_readings(&snapshot), [None; 3]);
     }
 }
 
@@ -1599,7 +1604,7 @@ fn accessory_indicators_render_without_controls_or_popups() -> Result<()> {
                 look.material = material;
                 look.light = light;
                 look.glass = glass;
-                look.accessories = [None, None];
+                look.accessories = [None; 3];
                 bar.build(&gfx, &look)?;
                 let root: ContainerVisual = bar.surface.Children()?.First()?.Current()?.cast()?;
                 let empty_visuals = root.Children()?.Count()?;
@@ -1613,6 +1618,7 @@ fn accessory_indicators_render_without_controls_or_popups() -> Result<()> {
                         kind: AccessoryKind::Headset,
                         percent: Some(58),
                     }),
+                    None,
                 ];
                 bar.build(&gfx, &look)?;
                 let root: ContainerVisual = bar.surface.Children()?.First()?.Current()?.cast()?;
@@ -1708,6 +1714,7 @@ fn changing_ui_language_redraws_unchanged_menu_bar_content() -> Result<()> {
                         resets_at: None,
                     }],
                     fetched_at: Some(std::time::SystemTime::now() - Duration::from_secs(300)),
+                    antigravity: false,
                     local_account: Some(serde_json::from_value(
                         serde_json::json!({"account":"test-account", "organization":"test-org"}),
                     )?),
@@ -2195,6 +2202,7 @@ fn compact_usage_rings_require_a_measured_quota_including_real_zero() -> Result<
                         resets_at: None,
                     }],
                     fetched_at: None,
+                    antigravity: false,
                     local_account: None,
                 };
                 let root = gfx.compositor.CreateContainerVisual()?;

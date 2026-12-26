@@ -483,5 +483,21 @@
     "macCursorSize":  "Pointer size",
     "macCursorSizeHint":  "Adjust the on-screen size of the macOS pointer.",
     "macCursorShadow":  "Pointer shadow",
-    "macCursorShadowHint":  "Adds a soft drop shadow beneath the pointer for better contrast."
+    "macCursorShadowHint":  "Adds a soft drop shadow beneath the pointer for better contrast.",
+    "iconTileScale":  "পটভূমির আকার",
+    "iconTileScaleHint":  "Dock-এর উচ্চতা না বদলে গোলাকার পটভূমির মার্জিন ও ভেতরের আইকনের আকার সামঞ্জস্য করে।",
+    "iconTileScaleReset":  "রিসেট করুন",
+    "explorerIcon":  "ফাইল এক্সপ্লোরার আইকন",
+    "explorerIconNative":  "Windows",
+    "explorerIconFinder":  "macOS Finder",
+    "startIcon":  "স্টার্ট আইকন",
+    "startIconTile":  "নীল টাইল",
+    "startIconLogo":  "শুধু লোগো",
+    "menuBarIslandDarkPopups":  "আইল্যান্ডের মতো গাঢ় পপআপ",
+    "menuBarIslandDarkPopupsHint":  "মিডিয়া এবং AI ব্যবহারের পপআপ আইল্যান্ডের মতো একই গাঢ় থিম ব্যবহার করে।",
+    "menuBarShelf":  "শেলফ",
+    "menuBarShelfHint":  "ফাইলের একটি কপি রাখতে সেগুলো আইল্যান্ডে ছাড়ুন, পরে যেকোনো অ্যাপে টেনে নিন। প্রতি ফাইল ৫১২ MB পর্যন্ত এবং মোট ২ GB; Muelle বন্ধ হলে এটি খালি হয়ে যায়।",
+    "weatherStyle":  "শৈলী",
+    "weatherStyleSky":  "আকাশ",
+    "weatherStyleGlass":  "কাচ"
 }

@@ -196,6 +196,7 @@ impl App {
             revision: minute,
             language: crate::strings::language(),
             temperature_unit: self.config.weather_temperature_unit,
+            style: muelle_config::WeatherStyle::Glass,
         };
         if key.visible_bounds().is_none() {
             self.suspend_clock();

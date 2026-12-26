@@ -23,7 +23,7 @@ use crate::{
     gfx::Gfx,
     mascot,
     media::{self, Control as MediaControl, Track},
-    strings, tray,
+    strings,
     usage::{ActiveProviders, Monitor as UsageMonitor, Snapshot},
 };
 
@@ -238,10 +238,7 @@ impl MenuBar {
             return Ok(());
         }
         if let Some(mut look) = self.look.clone() {
-            look.tray = self
-                .tray
-                .as_ref()
-                .map_or_else(tray::Snapshot::default, tray::Watch::snapshot);
+            look.tray = self.tray_snapshot();
             self.apply_look(gfx, look)?;
         }
         Ok(())
@@ -264,6 +261,7 @@ impl MenuBar {
     pub fn click(&mut self, gfx: &Gfx, x: f32, y: f32) -> Result<()> {
         self.cancel_island_hover();
         self.cancel_panel_close();
+        self.shelf_press = None;
         if let Some(action) = self
             .island_hits
             .iter()
@@ -272,6 +270,25 @@ impl MenuBar {
         {
             match action {
                 IslandAction::Notice(button) => return self.press_notice(gfx, button),
+                IslandAction::ShelfRemove(id) => {
+                    crate::shelf::remove(id);
+                    return Ok(());
+                }
+                IslandAction::ShelfClear => {
+                    crate::shelf::clear();
+                    return self.dismiss_island(gfx);
+                }
+                IslandAction::ShelfItem(id) => {
+                    if let Some(path) = crate::shelf::path(id) {
+                        let origin = launcher::Origin {
+                            hwnd: self.hwnd.0 as isize,
+                            x: self.bounds.left + x as i32,
+                            y: self.bounds.top + y as i32,
+                        };
+                        let _ = launcher::open_from(&path.to_string_lossy(), origin);
+                    }
+                    return self.dismiss_island(gfx);
+                }
                 IslandAction::Toggle(_) if self.holds_notice() => return Ok(()),
                 IslandAction::Toggle(island) => {
                     self.panel = toggle_panel(self.panel, island);
@@ -649,13 +666,11 @@ impl MenuBar {
         let shown = self.visible && (!self.auto_hide || self.revealed);
         self.sync_input_timer(shown, input.is_some());
         let look = Look {
-            tray: self
-                .tray
+            tray: self.tray_snapshot(),
+            accessories: self
+                .accessories
                 .as_ref()
-                .map_or_else(tray::Snapshot::default, tray::Watch::snapshot),
-            accessories: self.accessories.as_ref().map_or([None, None], |monitor| {
-                accessory_readings(&monitor.snapshot())
-            }),
+                .map_or([None; 3], |monitor| accessory_readings(&monitor.snapshot())),
             monitor: self.monitor_lines(),
             language: strings::language(),
             screen: monitor.screen,
@@ -695,6 +710,13 @@ impl MenuBar {
             held: self.held,
             picture: self.picture.as_ref().map(|(file, _)| file.clone()),
             has_notifications: self.has_notifications,
+            notifications_silenced: self.notifications_silenced,
+            shelf: if self.widgets.shelf {
+                crate::shelf::snapshot()
+            } else {
+                crate::shelf::Snapshot::default()
+            },
+            shelf_dropping: self.shelf_dropping,
         };
         self.apply_look(gfx, look)
     }
@@ -705,6 +727,15 @@ impl MenuBar {
             return Ok(());
         }
         self.has_notifications = has;
+        self.refresh(gfx)
+    }
+
+    /// Updates whether Windows holds notifications back (crossed-out bell).
+    pub fn set_notifications_silenced(&mut self, gfx: &Gfx, silenced: bool) -> Result<()> {
+        if self.notifications_silenced == silenced {
+            return Ok(());
+        }
+        self.notifications_silenced = silenced;
         self.refresh(gfx)
     }
 

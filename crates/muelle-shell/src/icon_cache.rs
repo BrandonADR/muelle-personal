@@ -72,22 +72,8 @@ impl IconCache {
         if let Some(profile) = crate::browser_profiles::Profile::parse(id) {
             return self.profile_visual(id, &profile, size);
         }
-        // A program pinned from a shortcut Muelle keeps shows that shortcut's
-        // name and icon ("Launch Hidden", not "Windows Based Script Host"),
-        // as the taskbar does. Part of the key, so replacing or removing the
-        // shortcut never shows a stale label.
-        let kept = crate::pins::kept_shortcut_for(id);
-        let source = kept.as_deref().unwrap_or(id);
-        // A Store app's logo has a form for light taskbars (see
-        // `icons::load_icon`): each theme keeps its own entry.
-        let theme = if source.starts_with(crate::tracker::APPS_FOLDER)
-            && crate::system::uses_light_theme()
-        {
-            "|light"
-        } else {
-            ""
-        };
-        let path = self.entry_path(&format!("{source}|{variant}{theme}"), size);
+        let (source, path) = self.entry(id, variant, size);
+        let source = source.as_str();
         // The recycle bin's two icons come from where Windows names them, not
         // from the shell item, which shows whichever state Explorer has drawn
         // last (issue #15).
@@ -116,6 +102,40 @@ impl IconCache {
         let _ = fs::create_dir_all(&self.folder);
         let _ = fs::write(&path, encode(&visual, stamp));
         Ok(visual)
+    }
+
+    /// What was saved for `id` last time, valid or not, without asking the
+    /// shell or looking for shortcut icons: a dock that is starting shows it
+    /// at once and checks it afterwards with [`get_variant`](Self::get_variant).
+    /// None for browser profiles, whose layers are made as they are read.
+    ///
+    /// Requires COM to be initialized on the calling thread.
+    pub fn stored(&self, id: &str, variant: &str, size: u32) -> Option<AppVisual> {
+        if crate::browser_profiles::is_profile(id) {
+            return None;
+        }
+        let (_, path) = self.entry(id, variant, size);
+        decode_entry(&fs::read(path).ok()?, |_| true)
+    }
+
+    /// Where `id` takes its icon and name from, and the file they are kept in.
+    fn entry(&self, id: &str, variant: &str, size: u32) -> (String, PathBuf) {
+        // A program pinned from a shortcut Muelle keeps shows that shortcut's
+        // name and icon ("Launch Hidden", not "Windows Based Script Host"),
+        // as the taskbar does. Part of the key, so replacing or removing the
+        // shortcut never shows a stale label.
+        let source = crate::pins::kept_shortcut_for(id).unwrap_or_else(|| id.to_owned());
+        // A Store app's logo has a form for light taskbars (see
+        // `icons::load_icon`): each theme keeps its own entry.
+        let theme = if source.starts_with(crate::tracker::APPS_FOLDER)
+            && crate::system::uses_light_theme()
+        {
+            "|light"
+        } else {
+            ""
+        };
+        let path = self.entry_path(&format!("{source}|{variant}{theme}"), size);
+        (source, path)
     }
 
     fn entry_path(&self, id: &str, size: u32) -> PathBuf {
@@ -247,13 +267,18 @@ fn encode(visual: &AppVisual, stamp: u64) -> Vec<u8> {
 }
 
 fn decode(bytes: &[u8], expected_stamp: u64) -> Option<AppVisual> {
+    decode_entry(bytes, |stamp| stamp == expected_stamp)
+}
+
+/// An entry whose stamp `accept` takes; the pixels are copied only then.
+fn decode_entry(bytes: &[u8], accept: impl FnOnce(u64) -> bool) -> Option<AppVisual> {
     let (header, rest) = bytes.split_at_checked(HEADER_LEN)?;
     let (magic, header) = header.split_first_chunk::<4>()?;
     let (stamp, header) = header.split_first_chunk::<8>()?;
     let (width, header) = header.split_first_chunk::<4>()?;
     let (height, header) = header.split_first_chunk::<4>()?;
     let (name_len, _) = header.split_first_chunk::<4>()?;
-    if magic != MAGIC || u64::from_le_bytes(*stamp) != expected_stamp {
+    if magic != MAGIC || !accept(u64::from_le_bytes(*stamp)) {
         return None;
     }
 

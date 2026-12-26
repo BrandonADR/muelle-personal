@@ -1118,3 +1118,20 @@ input:focus-visible {
 input.tint-swatch { background: conic-gradient(#ff375f, #ff9f0a, #30d158, #0a84ff, #bf5af2, #ff375f); }
 input.tint-swatch::-webkit-color-swatch-wrapper { padding: 0; }
 input.tint-swatch::-webkit-color-swatch { border: 0; opacity: 0; }
+
+.slider-with-reset {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+}
+
+.slider-with-reset .slider {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+}
+
+.slider-with-reset .push {
+  flex: none;
+}

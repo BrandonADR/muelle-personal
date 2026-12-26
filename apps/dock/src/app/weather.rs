@@ -240,6 +240,7 @@ impl App {
                 .wrapping_add(cache_kind),
             language: crate::strings::language(),
             temperature_unit: self.config.weather_temperature_unit,
+            style: self.config.weather_style,
         };
         if key.visible_bounds().is_none() {
             self.suspend_weather_view();

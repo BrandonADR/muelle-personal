@@ -16,16 +16,16 @@ use windows::Win32::{
             GetAsyncKeyState, VIRTUAL_KEY, VK_DOWN, VK_END, VK_HOME, VK_LEFT, VK_LWIN, VK_MENU,
             VK_RIGHT, VK_RWIN, VK_SHIFT, VK_TAB, VK_UP,
         },
-        WindowsAndMessaging::{GW_HWNDNEXT, GetWindow, KillTimer, SetTimer},
+        WindowsAndMessaging::{GW_HWNDNEXT, GetWindow, IsIconic, KillTimer, SetTimer},
     },
 };
 
-use crate::flight::{Flight, Placement as FlightPlacement};
+use crate::flight::{Flight, Placement as FlightPlacement, stand_in};
 
 use super::{
     App, Bounce, EXTERNAL_LAUNCH_HOPS, HIDE_DELAY_MS, HIDE_TIMER, LAST_FRONT, MAX_PENDING_CREATED,
-    Outside, Role, SWITCHER_APPEAR, SWITCHER_ECHO, SWITCHER_POLL_MS, SWITCHER_TIMER,
-    SwitcherFollow,
+    Outside, Role, STAND_IN_DELAY_MS, STAND_IN_TIMER, SWITCHER_APPEAR, SWITCHER_ECHO,
+    SWITCHER_POLL_MS, SWITCHER_TIMER, SwitcherFollow,
     feedback::active_attention_window,
     preferences::{explorer_id, save_settings},
     window_id,
@@ -40,6 +40,18 @@ fn record_created_window(pending: &mut Vec<isize>, hwnd: isize) {
         return;
     }
     pending.push(hwnd);
+}
+
+/// Ends launching bounces at the current hop's landing once their app has a
+/// visible window in the roster.
+fn finish_launching_bounces(bounces: &mut HashMap<String, Bounce>, roster: &Roster, now: Instant) {
+    for (id, bounce) in bounces {
+        if bounce.launching && roster.is_running(id) {
+            let elapsed = now.duration_since(bounce.start).as_secs_f32();
+            let landing = bounce::end_of_hop(elapsed);
+            bounce.until = Some(bounce.until.map_or(landing, |limit| limit.min(landing)));
+        }
+    }
 }
 
 /// Apps that opened their first window from outside the dock (Start menu,
@@ -126,6 +138,18 @@ fn fit_slot(rect: Rect, aspect: f32) -> RECT {
 }
 
 /// Picks the display that should host a Genie flight for a window rectangle.
+fn newly_minimized_for_genie(
+    minimized_after: &[isize],
+    minimized_before: &[isize],
+    visible_before: &[isize],
+) -> Vec<isize> {
+    minimized_after
+        .iter()
+        .copied()
+        .filter(|hwnd| !minimized_before.contains(hwnd) && visible_before.contains(hwnd))
+        .collect()
+}
+
 /// Prefers the window's own display so cross-monitor minimizes and restores
 /// animate on the monitor where the window actually lives instead of failing
 /// an intersection test against another monitor's Dock.
@@ -383,20 +407,56 @@ impl App {
     /// also lose the system's maximize and close animations while the dock runs.
     pub(super) fn calm_windows(&mut self) {
         if !self.config.genie || !animations_enabled() {
+            stand_in::release();
             return;
         }
+        self.schedule_stand_in();
         let windows = &self.windows;
         self.calmed
             .retain(|hwnd| windows.iter().any(|window| window.hwnd == *hwnd));
         for window in windows {
+            set_window_transitions(window.hwnd, false);
             if !self.calmed.contains(&window.hwnd) {
-                set_window_transitions(window.hwnd, false);
                 self.calmed.push(window.hwnd);
             }
         }
     }
 
+    /// Readies the stand-in for the next minimize shortly, once the focus
+    /// has settled (see `STAND_IN_TIMER`).
+    pub(super) fn schedule_stand_in(&self) {
+        // SAFETY: Timer on our own window.
+        unsafe { SetTimer(Some(self.input), STAND_IN_TIMER, STAND_IN_DELAY_MS, None) };
+    }
+
+    /// The stand-in host waits on the dock's display with the window at the
+    /// front armed in it, so a minimize shows its stand-in within a refresh
+    /// (#249). Not while an app is full screen there, where nothing flies.
+    pub(super) fn ready_stand_in(&mut self) -> Result<()> {
+        if !self.config.genie || !animations_enabled() {
+            stand_in::release();
+            return Ok(());
+        }
+        let Some(screen) = self.stage.as_ref().map(|stage| stage.key.screen) else {
+            stand_in::stand_down();
+            return Ok(());
+        };
+        if self.fullscreen {
+            stand_in::stand_down();
+            return Ok(());
+        }
+        let front = tracker::foreground_window();
+        // SAFETY: Read-only state of a window that may have closed.
+        let armed = (self.windows.iter().any(|window| window.hwnd == front)
+            && !unsafe { IsIconic(HWND(front as *mut _)) }.as_bool()
+            && window_screen(front) == Some(screen))
+        .then_some(front);
+        stand_in::stand_by(screen, armed, self.flight_behind_for(screen, false));
+        Ok(())
+    }
+
     pub(super) fn restore_transitions(&mut self) {
+        stand_in::release();
         for hwnd in self.calmed.drain(..) {
             set_window_transitions(hwnd, true);
         }
@@ -836,6 +896,12 @@ impl App {
     /// Refreshes open windows and recomposes the dock if anything changed.
     pub(super) fn sync(&mut self) -> Result<()> {
         let created = std::mem::take(&mut self.pending_created);
+        let visible_before: Vec<isize> = self
+            .windows
+            .iter()
+            .filter(|window| !window.minimized)
+            .map(|window| window.hwnd)
+            .collect();
         let attention_changed = self.read_windows();
         let displays_changed = self.sync_display_apps();
         self.sync_preview()?;
@@ -874,9 +940,21 @@ impl App {
         let pin_explorer = self.config.pin_explorer;
         let icons = &self.icons;
         let names = &self.names;
+        // A pinned app that hid its window in the notification area keeps its
+        // dot. One that is not pinned leaves the dock, as when it closes: its
+        // place is the notification area (issue #343).
+        let hidden: Vec<String> = self
+            .tracker
+            .hidden_apps()
+            .into_iter()
+            .filter(|id| self.roster.is_pinned(id))
+            .collect();
         let mut changed = refined
             | self.roster.sync_with_recent(
-                self.windows.iter().map(|window| window.app_id.as_str()),
+                self.windows
+                    .iter()
+                    .map(|window| window.app_id.as_str())
+                    .chain(hidden.iter().map(String::as_str)),
                 |closed_id| {
                     if !pin_explorer && closed_id == explorer {
                         return false;
@@ -904,12 +982,7 @@ impl App {
         }
 
         // The launching app has opened a window, so finish its current bounce.
-        for (id, bounce) in &mut self.bounces {
-            if bounce.until.is_none() && self.roster.is_running(id) {
-                let elapsed = now.duration_since(bounce.start).as_secs_f32();
-                bounce.until = Some(bounce::end_of_hop(elapsed));
-            }
-        }
+        finish_launching_bounces(&mut self.bounces, &self.roster, now);
 
         let minimized_before = self.minimized.clone();
         let now_minimized: Vec<isize> = self
@@ -936,12 +1009,8 @@ impl App {
         if changed || displays_changed || self.minimized != minimized_before {
             self.refresh()?;
         }
-        let newly_minimized: Vec<isize> = self
-            .minimized
-            .iter()
-            .copied()
-            .filter(|hwnd| !minimized_before.contains(hwnd))
-            .collect();
+        let newly_minimized =
+            newly_minimized_for_genie(&self.minimized, &minimized_before, &visible_before);
         if self.started {
             self.start_flights(&newly_minimized);
         }
@@ -984,6 +1053,7 @@ impl App {
         tracker::recover_browser_z_order(&self.windows, foreground);
         self.follow_focus();
         self.update_fullscreen()?;
+        self.schedule_stand_in();
         if attention_changed {
             self.sync_badge_visuals()?;
             self.render()?;
@@ -1129,6 +1199,7 @@ mod external_launch_tests {
             Bounce {
                 start: Instant::now(),
                 until: None,
+                launching: true,
             },
         );
 
@@ -1202,6 +1273,7 @@ mod external_launch_tests {
             Bounce {
                 start: Instant::now(),
                 until: None,
+                launching: true,
             },
         );
         let launched =

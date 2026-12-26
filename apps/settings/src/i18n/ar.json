@@ -483,5 +483,21 @@
     "macCursorSize":  "Pointer size",
     "macCursorSizeHint":  "Adjust the on-screen size of the macOS pointer.",
     "macCursorShadow":  "Pointer shadow",
-    "macCursorShadowHint":  "Adds a soft drop shadow beneath the pointer for better contrast."
+    "macCursorShadowHint":  "Adds a soft drop shadow beneath the pointer for better contrast.",
+    "iconTileScale":  "حجم الخلفيات",
+    "iconTileScaleHint":  "يضبط هامش الخلفية المستديرة وحجم الأيقونة بداخلها دون تغيير ارتفاع Dock.",
+    "iconTileScaleReset":  "إعادة تعيين",
+    "explorerIcon":  "أيقونة مستكشف الملفات",
+    "explorerIconNative":  "Windows",
+    "explorerIconFinder":  "Finder من macOS",
+    "startIcon":  "أيقونة ابدأ",
+    "startIconTile":  "خلفية زرقاء",
+    "startIconLogo":  "الشعار فقط",
+    "menuBarIslandDarkPopups":  "نوافذ الجزيرة الداكنة",
+    "menuBarIslandDarkPopupsHint":  "تستخدم نافذتا الوسائط واستخدام الذكاء الاصطناعي النمط الداكن نفسه للجزيرة.",
+    "menuBarShelf":  "الرف",
+    "menuBarShelfHint":  "أفلت الملفات على الجزيرة للاحتفاظ بنسخة منها، ثم اسحبها لاحقًا إلى أي تطبيق. حتى 512 ميغابايت لكل ملف و2 غيغابايت إجمالًا؛ يُفرَّغ عند إغلاق Muelle.",
+    "weatherStyle":  "النمط",
+    "weatherStyleSky":  "السماء",
+    "weatherStyleGlass":  "زجاج"
 }

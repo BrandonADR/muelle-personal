@@ -403,6 +403,23 @@ mod tests {
                     )?;
                     let _ = ShowWindow(added, SW_SHOWNOACTIVATE);
                 },
+                // As an app that hid its main window in the notification area.
+                "tray" => unsafe {
+                    CreateWindowExW(
+                        WS_EX_APPWINDOW,
+                        windows::core::w!("STATIC"),
+                        windows::core::w!("Muelle tray window test"),
+                        WS_OVERLAPPEDWINDOW,
+                        -32000,
+                        -32000,
+                        160,
+                        120,
+                        None,
+                        None,
+                        None,
+                        None,
+                    )?;
+                },
                 _ => {}
             }
             println!("MUELLE_END_TASK_FIXTURE OK");
@@ -451,6 +468,36 @@ mod tests {
         );
         assert!(victim.child.try_wait()?.is_some());
         assert!(peer.child.try_wait()?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "Terminates only a test-owned child process"]
+    fn native_end_task_finds_an_app_in_the_tray_by_its_hidden_main_window()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut victim = Fixture::spawn()?;
+        let app = Fixture::app()?;
+        let pid = victim.child.id();
+        let hidden = || -> Vec<isize> {
+            tracker::hidden_main_windows(&app)
+                .into_iter()
+                .filter(|&window| window_pid(window) == pid)
+                .collect()
+        };
+        // Running, but with nothing that an app hides: it may be at work.
+        assert!(hidden().is_empty());
+        victim.command("tray")?;
+        let started = std::time::Instant::now();
+        let windows = hidden();
+        println!("hidden windows read in {:?}", started.elapsed());
+        assert_eq!(windows.len(), 1);
+        let prepared = PreparedEndTask::capture(&app, &windows, &[]).ok_or("capture failed")?;
+        prepared.terminate()?;
+        assert_eq!(
+            unsafe { WaitForSingleObject(HANDLE(victim.child.as_raw_handle()), 2_000) },
+            WAIT_OBJECT_0
+        );
+        assert!(hidden().is_empty());
         Ok(())
     }
 

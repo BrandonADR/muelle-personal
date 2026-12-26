@@ -483,5 +483,21 @@
     "macCursorSize":  "Pointer size",
     "macCursorSizeHint":  "Adjust the on-screen size of the macOS pointer.",
     "macCursorShadow":  "Pointer shadow",
-    "macCursorShadowHint":  "Adds a soft drop shadow beneath the pointer for better contrast."
+    "macCursorShadowHint":  "Adds a soft drop shadow beneath the pointer for better contrast.",
+    "iconTileScale":  "배경 크기",
+    "iconTileScaleHint":  "Dock 높이를 바꾸지 않고 둥근 배경의 여백과 내부 아이콘 크기를 조절합니다.",
+    "iconTileScaleReset":  "초기화",
+    "explorerIcon":  "파일 탐색기 아이콘",
+    "explorerIconNative":  "Windows",
+    "explorerIconFinder":  "macOS Finder",
+    "startIcon":  "시작 아이콘",
+    "startIconTile":  "파란색 타일",
+    "startIconLogo":  "로고만",
+    "menuBarIslandDarkPopups":  "아일랜드와 같은 어두운 팝업",
+    "menuBarIslandDarkPopupsHint":  "미디어 및 AI 사용량 팝업이 아일랜드와 같은 어두운 스타일을 사용합니다.",
+    "menuBarShelf":  "선반",
+    "menuBarShelfHint":  "파일을 아일랜드에 놓으면 사본이 보관되고, 나중에 원하는 앱으로 끌어다 놓을 수 있습니다. 파일당 최대 512MB, 전체 2GB까지이며 Muelle를 종료하면 비워집니다.",
+    "weatherStyle":  "스타일",
+    "weatherStyleSky":  "하늘",
+    "weatherStyleGlass":  "유리"
 }

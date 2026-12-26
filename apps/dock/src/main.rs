@@ -22,6 +22,7 @@ mod claude;
 mod clock;
 mod control_center;
 mod cursor_locate;
+mod desktop_corner;
 mod drop;
 mod edge_watch;
 mod flight;
@@ -30,6 +31,7 @@ mod folder_stack_view;
 mod gfx;
 mod group_view;
 mod guard;
+mod jump_lists;
 mod mascot;
 mod media;
 mod menu;
@@ -42,6 +44,7 @@ mod overlays;
 mod recovery;
 mod scene;
 mod search_worker;
+mod shelf;
 mod shell_work;
 mod strings;
 mod thumbnails;
@@ -50,6 +53,7 @@ mod tray;
 mod tray_panel;
 mod usage;
 mod weather;
+mod worker_job;
 
 use std::env;
 
@@ -106,6 +110,7 @@ fn main() -> Result<()> {
                     "no se confirmó la restauración de la barra de Windows; se conserva el respaldo"
                 );
             }
+            muelle_shell::desktop_icons::finish();
             Ok(())
         }
         ["--autostart", "on"] => {
@@ -123,7 +128,8 @@ fn main() -> Result<()> {
         [guard::LAUNCH_FLAG, pid, recovery::RECOVERED_FLAG] => {
             guard::launch_detached(pid.parse().context("pid no válido")?, true)
         }
-        ["--usage-worker"] => usage::worker_main(),
+        ["--usage-worker"] => usage::worker_main(None),
+        ["--usage-worker", "--scope", scope] => usage::worker_main(Some(scope)),
         [accessories::FLAG] => accessories::worker_main(None),
         [accessories::FLAG, visibility] => accessories::worker_main(Some(visibility)),
         [accessories::USB_FLAG] => accessories::usb_worker_main(),
@@ -187,7 +193,9 @@ fn run_dock(recovered: bool) -> Result<()> {
             startup.elapsed().as_millis()
         ));
     }
+    muelle_shell::power_mode::restore_saver();
     taskbar::give_back_on_exit();
+    muelle_shell::desktop_icons::finish();
     muelle_shell::log::flush();
     result
 }

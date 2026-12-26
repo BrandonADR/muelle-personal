@@ -60,6 +60,14 @@ fn app_overlap(display: RECT, dock: RECT, front: Option<RECT>) -> Option<bool> {
     }
 }
 
+/// With the desktop in front no app is followed: a Dock stays away while a
+/// window still on screen, `shown`, reaches into it, as a maximized window on
+/// its display does; clicking the desktop of another display brought it out
+/// over that window (issue #295). After Win+D none is left, and all come out.
+fn desktop_overlap(dock: RECT, shown: &[RECT]) -> bool {
+    shown.iter().any(|&rect| rects_overlap(dock, rect))
+}
+
 /// The display the dock was brought to, if it is still connected exactly as
 /// it was. Unplugged, turned off by Windows+P ("PC screen only") or moved in
 /// the arrangement, it is forgotten: the dock goes back to the primary display
@@ -525,6 +533,17 @@ impl App {
         Ok(())
     }
 
+    /// What shows of the app windows on screen in this virtual desktop:
+    /// none minimized or on another desktop. Asked only with the desktop
+    /// in front (see `desktop_overlap`).
+    fn shown_windows(&self) -> Vec<RECT> {
+        self.windows
+            .iter()
+            .filter(|window| !window.minimized && !tracker::is_cloaked(HWND(window.hwnd as *mut _)))
+            .filter_map(|window| tracker::visible_rect(window.hwnd))
+            .collect()
+    }
+
     pub(super) fn update_smart_hiding(&mut self) -> Result<()> {
         // Paused under automatic hiding: no competing overlap controller and
         // no native geometry query for a policy that cannot affect visibility.
@@ -540,19 +559,19 @@ impl App {
                 });
                 // What shows of it: its invisible resize borders reaching
                 // into the dock must not hide it.
-                let app_overlap = self
-                    .windows
-                    .iter()
-                    .any(|window| window.hwnd == front)
-                    .then(|| app_overlap(stage.key.screen, dock, tracker::visible_rect(front)))
-                    .flatten();
+                let desktop = tracker::is_wallpaper(HWND(front as *mut _));
+                let app_overlap = if desktop {
+                    Some(desktop_overlap(dock, &self.shown_windows()))
+                } else {
+                    self.windows
+                        .iter()
+                        .any(|window| window.hwnd == front)
+                        .then(|| app_overlap(stage.key.screen, dock, tracker::visible_rect(front)))
+                        .flatten()
+                };
                 // The launcher shows the dock, whatever is behind it.
                 !tracker::is_launcher(HWND(front as *mut _))
-                    && smart_covered(
-                        app_overlap,
-                        tracker::is_wallpaper(HWND(front as *mut _)),
-                        self.smart_hidden,
-                    )
+                    && smart_covered(app_overlap, desktop, self.smart_hidden)
             });
         if covered != self.smart_hidden {
             self.smart_hidden = covered;
@@ -581,6 +600,7 @@ impl App {
         // another display.
         let bar_display_fullscreen =
             bar_fullscreen || tracker::display_is_fullscreen(monitor.screen);
+        self.sync_desktop_corner_state(monitor, !bar_display_fullscreen);
         let mut mirror_fullscreen = self.update_dock_mirrors_fullscreen()?;
         let fullscreen = self.dock_monitor().map_or(bar_fullscreen, |dock| {
             if dock.screen == monitor.screen {
@@ -663,6 +683,7 @@ impl App {
             let previous = self.fullscreen;
             self.fullscreen = fullscreen;
             if fullscreen {
+                crate::flight::stand_in::stand_down();
                 self.stop_mascot();
                 self.close_preview();
                 self.close_group_view();
@@ -677,6 +698,15 @@ impl App {
             if let Err(error) = self.place_windows() {
                 self.fullscreen = previous;
                 return Err(error);
+            }
+            if !fullscreen {
+                self.schedule_stand_in();
+            }
+            // The desktop is back after the lock screen: sample it again.
+            if fullscreen {
+                self.behind_lock_screen = tracker::foreground_is_lock_screen();
+            } else if std::mem::take(&mut self.behind_lock_screen) {
+                super::events::queue_backdrop_recovery(self.input);
             }
         }
         if !fullscreen && (!bar_fullscreen || self.menubar.is_none()) {
@@ -695,6 +725,32 @@ impl App {
         self.sync_weather();
         self.schedule_bar_tint();
         Ok(())
+    }
+
+    pub(super) fn sync_desktop_corner(&mut self) {
+        let Some(monitor) = primary_monitor() else {
+            return;
+        };
+        let fullscreen = tracker::foreground_is_fullscreen(monitor.screen)
+            || tracker::display_is_fullscreen(monitor.screen);
+        self.sync_desktop_corner_state(monitor, !fullscreen);
+    }
+
+    pub(super) fn sync_desktop_corner_state(&mut self, monitor: Monitor, visible: bool) {
+        if self.desktop_corner.is_none() {
+            match crate::desktop_corner::DesktopCorner::create() {
+                Ok(corner) => self.desktop_corner = Some(corner),
+                Err(error) => {
+                    muelle_shell::log::line(&format!("esquina mostrar escritorio: {error:#}"));
+                    return;
+                }
+            }
+        }
+        if let Some(corner) = &mut self.desktop_corner
+            && let Err(error) = corner.sync(monitor.screen, monitor.scale, visible)
+        {
+            muelle_shell::log::line(&format!("esquina mostrar escritorio: {error:#}"));
+        }
     }
 
     pub(super) fn on_appbar_notice(&mut self, notice: usize) -> Result<()> {

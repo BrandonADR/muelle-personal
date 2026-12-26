@@ -11,6 +11,8 @@ import {
   type DockAutoHideSpeed,
   type DockHidingMode,
   type IconStyle,
+  type ExplorerIcon,
+  type StartIcon,
   type GenieSpeed,
   type MacCursorStyle,
   type MascotCharacter,
@@ -21,6 +23,7 @@ import {
   type WindowsPreferences,
   type WindowPreviews,
   ICON_SIZE,
+  ICON_TILE_SCALE,
   DOCK_BLUR,
   DOCK_EDGE_GAP,
   DOCK_WINDOW_GAP,
@@ -55,7 +58,7 @@ import {
 } from "./config";
 import { Card, FeatureTile, FeatureTiles, Row, Segmented, Select, Slider, SubRow, Toggle, VisualChoices } from "./controls";
 import {
-  AccessoriesTilePreview, DisplaysTilePreview, DockClockPreview, DockDensityPreview, DockItemPreview, DockPreview, dockWidgets, HidingPreview, HoverPreview,
+  AccessoriesTilePreview, DisplaysTilePreview, DockClockPreview, DockDensityPreview, DockIconPreview, DockItemPreview, DockPreview, dockWidgets, HidingPreview, HoverPreview,
   IslandPreview, MascotPreview, MenuIconPreview, MonitorTilePreview, MusicTilePreview, MusicVisualizerPreview, NotificationsTilePreview, PlayerStylePreview, SettingIcon,
   SpeedPreview, ThemePreview, UsageGaugePreview, UsageTilePreview, IconStylePreview, TintSwatches,
 } from "./visuals";
@@ -725,6 +728,31 @@ export function App() {
                     onChange={(iconTint) => update({ iconTint })}
                   />
                 </SubRow>
+                <SubRow
+                  stacked
+                  label={t.iconTileScale}
+                  hint={t.iconTileScaleHint}
+                  open={Boolean(config.iconTiles)}
+                >
+                  <div className="slider-with-reset">
+                    <Slider
+                      label={t.iconTileScale}
+                      value={config.iconTileScale ?? ICON_TILE_SCALE.default}
+                      min={ICON_TILE_SCALE.min}
+                      max={ICON_TILE_SCALE.max}
+                      unit="%"
+                      onChange={(iconTileScale) => update({ iconTileScale })}
+                    />
+                    <button
+                      type="button"
+                      className="push"
+                      disabled={(config.iconTileScale ?? ICON_TILE_SCALE.default) === ICON_TILE_SCALE.default}
+                      onClick={() => update({ iconTileScale: ICON_TILE_SCALE.default })}
+                    >
+                      {t.iconTileScaleReset}
+                    </button>
+                  </div>
+                </SubRow>
                 <SubRow label={t.iconTileColors} hint={t.iconTileColorsHint} open={Boolean(config.iconTiles)}>
                   {tileColorCount > 0 ? (
                     <button type="button" className="push" onClick={() => update({ iconTileColors: {} })}>
@@ -732,6 +760,24 @@ export function App() {
                     </button>
                   ) : null}
                 </SubRow>
+                <VisualChoices<ExplorerIcon>
+                  label={t.explorerIcon}
+                  value={config.explorerIcon ?? "native"}
+                  options={[
+                    { value: "native", label: t.explorerIconNative, preview: <DockIconPreview item="explorer" /> },
+                    { value: "finder", label: t.explorerIconFinder, preview: <DockIconPreview item="finder" /> },
+                  ]}
+                  onChange={(explorerIcon) => update({ explorerIcon })}
+                />
+                <VisualChoices<StartIcon>
+                  label={t.startIcon}
+                  value={config.startIcon ?? "logo"}
+                  options={[
+                    { value: "tile", label: t.startIconTile, preview: <DockIconPreview item="start" /> },
+                    { value: "logo", label: t.startIconLogo, preview: <DockIconPreview item="start-logo" /> },
+                  ]}
+                  onChange={(startIcon) => update({ startIcon })}
+                />
                 <Row icon={<SettingIcon name="magnification" />} label={t.magnification} hint={t.magnificationHint}>
                   <Toggle
                     label={t.magnification}
@@ -1171,6 +1217,13 @@ export function App() {
                     onChange={(menuBarIslandAiNotices) => update({ menuBarIslandAiNotices })}
                   />
                 </SubRow>
+                <SubRow label={t.menuBarShelf} hint={t.menuBarShelfHint} open={config.menuBar}>
+                  <Toggle
+                    label={t.menuBarShelf}
+                    checked={config.menuBarShelf ?? false}
+                    onChange={(menuBarShelf) => update({ menuBarShelf })}
+                  />
+                </SubRow>
                 <SubRow label={t.menuBarUsageSeparate} hint={t.menuBarUsageSeparateHint} open={usageAvailable}>
                   <Toggle
                     label={t.menuBarUsageSeparate}
@@ -1254,6 +1307,17 @@ export function App() {
                       label={t.menuBarIslandCoverTint}
                       checked={config.menuBarIslandCoverTint ?? false}
                       onChange={(menuBarIslandCoverTint) => update({ menuBarIslandCoverTint })}
+                    />
+                  </SubRow>
+                  <SubRow
+                    label={t.menuBarIslandDarkPopups}
+                    hint={t.menuBarIslandDarkPopupsHint}
+                    open={islandShown || usageSeparate}
+                  >
+                    <Toggle
+                      label={t.menuBarIslandDarkPopups}
+                      checked={config.menuBarIslandDarkPopups ?? true}
+                      onChange={(menuBarIslandDarkPopups) => update({ menuBarIslandDarkPopups })}
                     />
                   </SubRow>
                   <SubRow label={t.menuBarPlayerStyle} stacked open={playerShown}>

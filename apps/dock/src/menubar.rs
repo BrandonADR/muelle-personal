@@ -28,8 +28,10 @@ mod notice;
 mod paint;
 mod panels;
 mod render;
+mod shelf_panel;
 mod status_menu;
 mod status_tip;
+mod tray_drag;
 mod usage_capsules;
 mod visibility;
 mod window;
@@ -86,6 +88,7 @@ use crate::{
 use controls::media_time;
 use island::IslandGeometry;
 use paint::{rgba, usage_row_height};
+pub use shelf_panel::ShelfDrag;
 pub use status_menu::StatusMenu;
 
 // Logical pixels.
@@ -165,6 +168,9 @@ const PANEL_CLOSE_MS: u32 = 140;
 const PANEL_CLOSE_FALLBACK_MS: u32 = PANEL_CLOSE_MS + 140;
 const PANEL_CLOSE_DONE: u32 = WM_APP + 36;
 const ACCESSORIES_CHANGED: u32 = WM_APP + 30;
+/// Starts dragging a file of the shelf out (`wParam`: its id), from the
+/// window's own message so no dock state is borrowed during the drag.
+const SHELF_DRAG: u32 = WM_APP + 57;
 
 const CLOCK_TIMER: usize = 1;
 const POINTER_TIMER: usize = 2;
@@ -232,10 +238,21 @@ pub(crate) mod glyph {
     pub const MICROPHONE: char = '\u{E720}';
     pub const CAMERA: char = '\u{E722}';
     pub const MOUSE: char = '\u{E962}';
+    pub const KEYBOARD: char = '\u{E92E}';
     pub const HEADSET: char = '\u{E95B}';
     pub const BLUETOOTH: char = '\u{E702}';
     /// The bell of the Windows 11 notification center ("Ringer").
     pub const NOTIFICATIONS: char = '\u{EA8F}';
+    /// The same bell crossed out ("RingerSilent").
+    pub const NOTIFICATIONS_SILENCED: char = '\u{E7ED}';
+
+    pub const fn bell(silenced: bool) -> char {
+        if silenced {
+            NOTIFICATIONS_SILENCED
+        } else {
+            NOTIFICATIONS
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -307,6 +324,10 @@ pub struct MenuBarWidgets {
     pub island_merged: bool,
     /// The grown notch in the cover's colour.
     pub island_cover_tint: bool,
+    /// Media and AI usage popups use the same deep dark surface as the island.
+    pub island_dark_popups: bool,
+    /// Files dropped on the bar are kept on the island's shelf (`Config::menu_bar_shelf`).
+    pub shelf: bool,
 }
 
 impl Default for MenuBarWidgets {
@@ -338,6 +359,8 @@ impl Default for MenuBarWidgets {
             claude_notices: false,
             island_merged: false,
             island_cover_tint: false,
+            island_dark_popups: false,
+            shelf: false,
         }
     }
 }
@@ -358,7 +381,7 @@ struct Status {
 #[derive(Clone, PartialEq)]
 struct Look {
     tray: tray::Snapshot,
-    accessories: [Option<AccessoryReading>; 2],
+    accessories: [Option<AccessoryReading>; 3],
     /// The system monitor's lines (see `MenuBar::monitor_lines`) while on.
     monitor: Option<[String; 4]>,
     language: Language,
@@ -400,6 +423,11 @@ struct Look {
     picture: Option<String>,
     /// Whether there are unread Windows toast notifications for the bell indicator.
     has_notifications: bool,
+    /// Do not disturb, or notifications off: the bell is crossed out.
+    notifications_silenced: bool,
+    /// The island's shelf, and whether files are being dragged over it.
+    shelf: crate::shelf::Snapshot,
+    shelf_dropping: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -445,7 +473,7 @@ fn pressed_fill(light: bool) -> Color {
 }
 
 // Compare only visible readings: unrelated names/devices do not redraw the bar.
-fn accessory_readings(snapshot: &AccessorySnapshot) -> [Option<AccessoryReading>; 2] {
+fn accessory_readings(snapshot: &AccessorySnapshot) -> [Option<AccessoryReading>; 3] {
     snapshot.compact().map(|device| {
         device.map(|device| AccessoryReading {
             kind: device.kind,
@@ -461,6 +489,19 @@ impl Look {
             light: self.light,
             glass: self.glass,
         })
+    }
+    /// Whether the media and AI usage popups use light-mode ink and controls.
+    pub(super) fn island_popup_light(&self) -> bool {
+        !self.widgets.island_dark_popups && self.light
+    }
+    /// Surface theme for the media and AI usage popups only (volume and notice
+    /// popups continue using [`Self::popup_theme`]).
+    pub(super) fn island_popup_theme(&self) -> Theme {
+        if self.widgets.island_dark_popups {
+            Theme::for_island_dark(self.glass)
+        } else {
+            self.popup_theme()
+        }
     }
     fn player_height(&self) -> f32 {
         match self.widgets.player_style {
@@ -487,6 +528,7 @@ impl Look {
             Some(Island::Volume) => 180.0,
             Some(Island::Notice) => NOTICE_HEIGHT,
             Some(Island::Usage) => self.usage_content_height(),
+            Some(Island::Shelf) => shelf_panel::height(&self.shelf),
             None => 0.0,
         }
     }
@@ -514,6 +556,8 @@ enum Island {
     Volume,
     /// A Claude Code notice, which stays until it is answered or expires.
     Notice,
+    /// Copies of files dropped on the bar, to drag into another app.
+    Shelf,
 }
 
 impl Island {
@@ -523,7 +567,7 @@ impl Island {
     }
 }
 
-#[derive(Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Span {
     left: f32,
     right: f32,
@@ -593,6 +637,10 @@ enum IslandAction {
     ClearSearch,
     RefreshLibrary,
     Notice(notice::NoticeButton),
+    /// A file of the shelf: a click opens it, a drag takes it out.
+    ShelfItem(u64),
+    ShelfRemove(u64),
+    ShelfClear,
 }
 
 /// Identifies a cached cover brush (either real embedded/SMTC artwork or one
@@ -883,6 +931,8 @@ pub struct MenuBar {
     widgets: MenuBarWidgets,
     /// Whether there are unread Windows toast notifications for the bell indicator.
     has_notifications: bool,
+    /// Do not disturb, or notifications off: the bell is crossed out.
+    notifications_silenced: bool,
     /// What the clock opens (`Config::menu_bar_clock_target`). Not drawn, so
     /// it lives outside `widgets` and changing it redraws nothing.
     clock_target: Option<String>,
@@ -956,6 +1006,21 @@ pub struct MenuBar {
     triggers_span: Span,
     /// The AI capsules apart from the island; empty without them.
     usage_span: Span,
+    /// The shelf's capsule beside the island; empty while it holds nothing.
+    shelf_span: Span,
+    /// The file of the shelf the button went down on, and where.
+    shelf_press: Option<(u64, f32, f32)>,
+    /// The user's order of the tray icons, by their Windows id.
+    tray_order: Vec<u64>,
+    tray_drag: Option<tray_drag::TrayDrag>,
+    /// A drag changed `tray_order`, or ended, and the other displays and the
+    /// configuration do not know yet.
+    tray_moved: bool,
+    /// A drag over the window carries files to keep (`shelf_accepts`), and
+    /// the shelf is open as the place to drop them (`shelf_dropping`).
+    shelf_accepts: bool,
+    shelf_dropping: bool,
+    shelf_target: Option<windows::Win32::System::Ole::IDropTarget>,
     /// How the grown notch opens and closes; `None` for other popups.
     merged_clip: Option<merged::MergedClip>,
     previous_reveal: Option<merged::Reveal>,

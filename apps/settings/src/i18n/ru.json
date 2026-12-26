@@ -483,5 +483,21 @@
     "macCursorSize":  "Pointer size",
     "macCursorSizeHint":  "Adjust the on-screen size of the macOS pointer.",
     "macCursorShadow":  "Pointer shadow",
-    "macCursorShadowHint":  "Adds a soft drop shadow beneath the pointer for better contrast."
+    "macCursorShadowHint":  "Adds a soft drop shadow beneath the pointer for better contrast.",
+    "iconTileScale":  "Размер подложек",
+    "iconTileScaleHint":  "Настраивает отступ скруглённой подложки и размер значка внутри неё, не меняя высоту Dock.",
+    "iconTileScaleReset":  "Сбросить",
+    "explorerIcon":  "Значок Проводника",
+    "explorerIconNative":  "Windows",
+    "explorerIconFinder":  "Finder из macOS",
+    "startIcon":  "Значок «Пуск»",
+    "startIconTile":  "Синяя плитка",
+    "startIconLogo":  "Только логотип",
+    "menuBarIslandDarkPopups":  "Тёмные всплывающие окна островка",
+    "menuBarIslandDarkPopupsHint":  "Окна мультимедиа и использования ИИ используют тот же тёмный стиль, что и островок.",
+    "menuBarShelf":  "Полка",
+    "menuBarShelfHint":  "Перетащите файлы на остров, чтобы сохранить копию, а потом перетащите их в любое приложение. До 512 МБ на файл и 2 ГБ всего; полка очищается при выходе из Muelle.",
+    "weatherStyle":  "Стиль",
+    "weatherStyleSky":  "Небо",
+    "weatherStyleGlass":  "Стекло"
 }

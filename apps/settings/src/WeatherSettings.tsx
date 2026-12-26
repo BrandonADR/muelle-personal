@@ -168,6 +168,12 @@ export function WeatherSettings({ config, texts: t, onChange }: {
           { value: "celsius", label: t.weatherCelsius }, { value: "fahrenheit", label: t.weatherFahrenheit },
         ]} />
     </SubRow>
+    <SubRow label={t.weatherStyle} open={!!config.weather}>
+      <Select label={t.weatherStyle} value={config.weatherStyle ?? "sky"}
+        onChange={(weatherStyle) => onChange({ weatherStyle })} options={[
+          { value: "sky", label: t.weatherStyleSky }, { value: "glass", label: t.weatherStyleGlass },
+        ]} />
+    </SubRow>
     <SubRow label={t.weatherCompact} hint={t.weatherCompactHint} open={!!config.weather}>
       <Toggle label={t.weatherCompact} checked={!!config.weatherCompact}
         onChange={(weatherCompact) => onChange({ weatherCompact })} />

@@ -21,7 +21,7 @@ use std::{
         mpsc::{self, RecvTimeoutError},
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use windows::{
@@ -79,10 +79,62 @@ pub fn parse(payload: &str) -> Option<Badge> {
     }
 }
 
-/// Watches the badges in the background; tells `window` with `message`
-/// whenever they change.
+/// Active toast notifications currently held by Windows Notification Center.
+/// Only aggregate count and latest id are read, never notification text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ToastSummary {
+    pub count: u32,
+    pub latest_id: i64,
+}
+
+/// Whether the notification bell should show an unread indicator: there is at
+/// least one active toast newer than the last one seen when opening the panel.
+#[must_use]
+pub const fn has_unread_toasts(summary: ToastSummary, seen_id: i64) -> bool {
+    summary.count > 0 && summary.latest_id > seen_id
+}
+
+#[derive(Default, PartialEq, Eq)]
+struct Snapshot {
+    badges: HashMap<String, Badge>,
+    toasts: ToastSummary,
+}
+
+/// The badges in `now` that say more than they did in `before`: a new one, or
+/// a higher count.
+fn risen(before: &HashMap<String, Badge>, now: &HashMap<String, Badge>) -> HashMap<String, Badge> {
+    now.iter()
+        .filter(|&(app, badge)| match (before.get(app), badge) {
+            (None, _) | (Some(Badge::Dot), Badge::Count(_)) => true,
+            (Some(Badge::Count(old)), Badge::Count(new)) => new > old,
+            (Some(_), Badge::Dot) => false,
+        })
+        .map(|(app, badge)| (app.clone(), *badge))
+        .collect()
+}
+
+#[derive(Default)]
+struct Shared {
+    snapshot: Snapshot,
+    /// Badges that rose since they were last asked for.
+    risen: HashMap<String, Badge>,
+}
+
+impl Shared {
+    /// Takes a new reading. The first one is only the starting point.
+    fn update(&mut self, read: Snapshot, first: bool) {
+        if !first {
+            self.risen
+                .extend(risen(&self.snapshot.badges, &read.badges));
+        }
+        self.snapshot = read;
+    }
+}
+
+/// Watches the badges and active toasts in the background; tells `window` with
+/// `message` whenever either changes.
 pub struct Watch {
-    badges: Arc<Mutex<HashMap<String, Badge>>>,
+    shared: Arc<Mutex<Shared>>,
     stop: Option<mpsc::Sender<()>>,
     thread: Option<JoinHandle<()>>,
 }
@@ -92,8 +144,8 @@ impl Watch {
     #[must_use]
     pub fn start(window: HWND, message: u32) -> Option<Self> {
         let path = database_path()?;
-        let badges = Arc::new(Mutex::new(HashMap::new()));
-        let shared = Arc::clone(&badges);
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        let written = Arc::clone(&shared);
         let (stop, stopped) = mpsc::channel();
         let (ready, opened) = mpsc::channel();
         let window = window.0 as isize;
@@ -107,14 +159,19 @@ impl Watch {
                 };
                 let _ = ready.send(true);
                 let mut version = None;
+                // Whether a reading has succeeded: until then nothing is news.
+                let mut seeded = false;
                 loop {
                     let now = database.data_version();
                     if now.is_some() && now != version {
                         version = now;
-                        if let Some(read) = database.badges() {
-                            let mut current = shared.lock().unwrap_or_else(PoisonError::into_inner);
-                            if *current != read {
-                                *current = read;
+                        if let Some(badges) = database.badges() {
+                            let toasts = database.toasts().unwrap_or_default();
+                            let read = Snapshot { badges, toasts };
+                            let mut current =
+                                written.lock().unwrap_or_else(PoisonError::into_inner);
+                            if current.snapshot != read {
+                                current.update(read, !seeded);
                                 drop(current);
                                 // SAFETY: Posts a message with no data to the dock's window.
                                 unsafe {
@@ -126,6 +183,7 @@ impl Watch {
                                     );
                                 }
                             }
+                            seeded = true;
                         }
                     }
                     match stopped.recv_timeout(CHECK_EVERY) {
@@ -137,7 +195,7 @@ impl Watch {
             .ok()?;
         if opened.recv().unwrap_or(false) {
             Some(Self {
-                badges,
+                shared,
                 stop: Some(stop),
                 thread: Some(thread),
             })
@@ -151,10 +209,35 @@ impl Watch {
     /// Each app's badge, by its AppUserModelID.
     #[must_use]
     pub fn badges(&self) -> HashMap<String, Badge> {
-        self.badges
+        self.shared
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .snapshot
+            .badges
             .clone()
+    }
+
+    /// Active toast summary in Windows Notification Center.
+    #[must_use]
+    pub fn toasts(&self) -> ToastSummary {
+        self.shared
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .snapshot
+            .toasts
+    }
+
+    /// The badges that appeared or went up since the last call, not those
+    /// already there when the watch started.
+    #[must_use]
+    pub fn take_risen(&self) -> HashMap<String, Badge> {
+        std::mem::take(
+            &mut self
+                .shared
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .risen,
+        )
     }
 }
 
@@ -344,6 +427,44 @@ impl Database {
         )?;
         Some(badges)
     }
+
+    /// Active (non-expired) toast notifications currently in Notification Center.
+    fn toasts(&self) -> Option<ToastSummary> {
+        let now = now_filetime();
+        let sql = format!(
+            "SELECT COUNT(*), COALESCE(MAX(Id), 0) FROM Notification \
+             WHERE Type = 'toast' AND (ExpiryTime = 0 OR ExpiryTime > {now})"
+        );
+        let mut summary = ToastSummary::default();
+        self.query(&sql, |database, statement| {
+            // SAFETY: Columns 0 and 1 of the current aggregate row.
+            let count = unsafe { (database.sqlite.column_int64)(statement, 0) };
+            let latest = unsafe { (database.sqlite.column_int64)(statement, 1) };
+            summary = ToastSummary {
+                count: u32::try_from(count.max(0)).unwrap_or(u32::MAX),
+                latest_id: latest.max(0),
+            };
+        })?;
+        Some(summary)
+    }
+}
+
+/// Current UTC time as a Windows FILETIME (100-ns ticks since 1601-01-01).
+fn now_filetime() -> i64 {
+    const WINDOWS_EPOCH_OFFSET_SECS: u64 = 11_644_473_600;
+    const TICKS_PER_SEC: u64 = 10_000_000;
+    let Ok(since_unix) = SystemTime::now().duration_since(UNIX_EPOCH) else {
+        return 0;
+    };
+    let secs = since_unix
+        .as_secs()
+        .saturating_add(WINDOWS_EPOCH_OFFSET_SECS);
+    let subsec_ticks = u64::from(since_unix.subsec_nanos() / 100);
+    i64::try_from(
+        secs.saturating_mul(TICKS_PER_SEC)
+            .saturating_add(subsec_ticks),
+    )
+    .unwrap_or(i64::MAX)
 }
 
 impl Drop for Database {
@@ -376,6 +497,56 @@ mod tests {
         assert_eq!(Badge::Count(4000).text(), "99+");
         assert_eq!(Badge::Count(7).text(), "7");
         assert_eq!(Badge::Dot.text(), "");
+    }
+
+    #[test]
+    fn unread_toasts_track_active_and_seen_ids() {
+        let none = ToastSummary::default();
+        assert!(!has_unread_toasts(none, 0));
+
+        let first = ToastSummary {
+            count: 1,
+            latest_id: 42,
+        };
+        assert!(has_unread_toasts(first, 0));
+        assert!(!has_unread_toasts(first, 42));
+
+        // A new Chrome/PWA toast increments latest_id and lights the dot again.
+        let newer = ToastSummary {
+            count: 2,
+            latest_id: 43,
+        };
+        assert!(has_unread_toasts(newer, 42));
+
+        // Clearing all notifications turns the dot off regardless of seen_id.
+        assert!(!has_unread_toasts(
+            ToastSummary {
+                count: 0,
+                latest_id: 43,
+            },
+            0
+        ));
+    }
+
+    #[test]
+    fn only_badges_that_rise_after_the_first_reading_are_reported() {
+        let read = |mail| Snapshot {
+            badges: HashMap::from([("mail".to_owned(), Badge::Count(mail))]),
+            toasts: ToastSummary::default(),
+        };
+        let mut shared = Shared::default();
+        shared.update(read(2), true);
+        assert!(shared.risen.is_empty());
+
+        // Reading mail is not an arrival.
+        shared.update(read(1), false);
+        assert!(shared.risen.is_empty());
+
+        shared.update(read(3), false);
+        assert_eq!(
+            shared.risen,
+            HashMap::from([("mail".to_owned(), Badge::Count(3))])
+        );
     }
 
     /// Reads this machine's notification database, read-only. Prints only

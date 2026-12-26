@@ -116,13 +116,14 @@ pub use events::{
     menu_bar_media_changed, menu_bar_mirror_event, menu_bar_monitor_tick, menu_bar_music_char,
     menu_bar_music_focus_lost, menu_bar_music_key, menu_bar_music_levels_changed,
     menu_bar_pointer_moved, menu_bar_progress_tick, menu_bar_registry_changed, menu_bar_scrolled,
-    menu_bar_seconds_tick, menu_bar_slider_press, menu_bar_slider_release, menu_bar_tick,
-    menu_bar_tray_changed, menu_bar_tray_context, menu_bar_volume_flush, multi_window_view_dismiss,
-    multi_window_view_middle_click, multi_window_view_press, multi_window_view_release,
-    multi_window_view_scroll, multi_window_view_tick, notification_center_dismiss,
-    notification_center_press, notification_center_refresh_async, notification_center_scroll,
-    osd_begin_fade, osd_finish_hide, tray_panel_click, tray_panel_deactivate, tray_panel_hover,
-    tray_panel_leave, tray_panel_menu_tick, tray_panel_ready, tray_panel_refresh_tick,
+    menu_bar_seconds_tick, menu_bar_shelf_changed, menu_bar_slider_press, menu_bar_slider_release,
+    menu_bar_tick, menu_bar_tray_changed, menu_bar_tray_context, menu_bar_volume_flush,
+    multi_window_view_dismiss, multi_window_view_middle_click, multi_window_view_press,
+    multi_window_view_release, multi_window_view_scroll, multi_window_view_tick,
+    notification_center_dismiss, notification_center_press, notification_center_refresh_async,
+    notification_center_scroll, osd_begin_fade, osd_finish_hide, shelf_drag, tray_panel_click,
+    tray_panel_deactivate, tray_panel_hover, tray_panel_leave, tray_panel_menu_tick,
+    tray_panel_ready, tray_panel_refresh_tick,
 };
 pub(crate) use input::primary_button_down;
 pub use lifecycle::{request_quit, run};
@@ -190,6 +191,8 @@ const OSD_AUDIO_CHANGED: u32 = WM_APP + 19;
 const CURSOR_SHAKE: u32 = WM_APP + 20;
 /// Windows toast notifications changed in `wpndatabase.db` (see `muelle_shell::notifications::Watch`).
 const NOTIFICATIONS_CHANGED: u32 = WM_APP + 21;
+/// Do not disturb, or notifications as a whole, were switched on or off.
+const QUIET_CHANGED: u32 = WM_APP + 65;
 /// Shows the dock's window anyway if that word never comes.
 const DOCK_MOVED_LIMIT: std::time::Duration = std::time::Duration::from_millis(400);
 const TASKBAR_PREFS_CHANGED: u32 = WM_APP + 10;
@@ -278,6 +281,9 @@ const COMPANION_TIMER: usize = 20;
 const WEATHER_TIMER: usize = 21;
 /// The Dock's clock, on the next minute.
 const CLOCK_TIMER: usize = 23;
+/// Readies the genie's stand-in host shortly after focus settles (#249).
+const STAND_IN_TIMER: usize = 25;
+const STAND_IN_DELAY_MS: u32 = 120;
 const BACKDROP_STARTUP_TIMER: usize = 22;
 const TINT_TIMER: usize = 24;
 const EDGE_TIMER: usize = 15;
@@ -543,9 +549,10 @@ pub(crate) enum Outside {
 }
 
 /// The per-app tiles chosen by hand, when every icon is on a tile (#195).
-/// What every tile is made of, and the colors chosen for single ones.
+/// What every tile is made of, its scale, and the colors chosen for single ones.
 type IconTiles = (
     crate::tiles::Style,
+    u32,
     std::collections::BTreeMap<String, String>,
 );
 
@@ -665,6 +672,10 @@ struct Bounce {
     start: Instant,
     /// Seconds after `start` when bouncing ends. `None` means until the app opens a window.
     until: Option<f32>,
+    /// True for a bounce started by clicking to open an app. Even when a cap is
+    /// pre-set (e.g. an already-running process with no window yet, such as
+    /// `explorer.exe`), opening a window finishes the bounce on the current hop.
+    launching: bool,
 }
 
 /// State that determines the scene; recomposition is unnecessary if it is unchanged.
@@ -697,6 +708,8 @@ struct StageKey {
     weather_compact: bool,
     /// Every icon on a tile, with the colors chosen by hand (#195).
     tiles: Option<IconTiles>,
+    explorer_icon: muelle_config::ExplorerIcon,
+    start_icon: muelle_config::StartIcon,
     entries: Vec<Entry>,
 }
 
@@ -837,6 +850,10 @@ pub(crate) struct App {
     taskbar_retry: bool,
     taskbar_attempts: u8,
     fullscreen: bool,
+    /// Whether the dock is hidden because the lock screen came to the front:
+    /// at sign-in it can cover the desktop for the whole startup, while the
+    /// menu bar's glass was sampled, which then stayed a flat dark colour.
+    behind_lock_screen: bool,
     smart_hidden: bool,
     /// Until when a hidden dock stays out to show an app asking for
     /// attention (see `App::peek_for_attention`).
@@ -945,6 +962,8 @@ pub(crate) struct App {
     hovered: Option<usize>,
     preview_candidate: Option<String>,
     preview: Option<MultiWindowView>,
+    jump_lists: crate::jump_lists::JumpLists,
+    desktop_corner: Option<crate::desktop_corner::DesktopCorner>,
     /// A group's apps, unfolded above it after a click.
     group_view: Option<GroupView>,
     /// The group whose view a press on the dock closed: releasing on that
@@ -974,6 +993,8 @@ pub(crate) struct App {
     notification_center: Option<crate::notification_center::NotificationCenter>,
     /// Watches Windows toast notifications for the top-right bell indicator.
     notifications_watch: Option<muelle_shell::notifications::Watch>,
+    /// Whether Windows holds notifications back, while a bell is shown.
+    quiet: Option<muelle_shell::quiet::Watch>,
     tray_panel: Option<crate::tray_panel::TrayPanel>,
     battery_alert: Option<crate::battery_alert::BatteryAlert>,
     battery_tracker: crate::battery_alert::LowBatteryTracker,

@@ -54,10 +54,10 @@ use super::{
     APP, APPBAR_CALLBACK, ASSETS_READY, App, BIN_CHANGED, CLOAK_HOOK, CONFIG_CHANGED, DROP_WINDOW,
     FOREGROUND_HOOK, GUARD_READY_WAIT, HOVER_OMEGA, LAST_FRONT, LAUNCH_BOUNCE_LIMIT, LOCATION_HOOK,
     MAIN_WINDOW, MAX_SNAPSHOTS, MENU_BAR_START, MINIMIZE_HOOK, MOVESIZE_HOOK, Outside,
-    PINS_CHANGED, PreviewOrder, SHELL_HOOK, SHOW_HOOK, SYNC_DELAY_MS, SYNC_TIMER, TASKBAR_CREATED,
-    TASKBAR_DELAY_MS, TASKBAR_MAX_ATTEMPTS, TASKBAR_PREFS_CHANGED, TASKBAR_TAKEN, TASKBAR_TIMER,
-    UPDATE_AFTER_START, UPDATE_EVERY, UPDATE_RETRY, UPDATE_TIMER, VISUAL_WINDOW_CLASS,
-    WINDOW_CLASS,
+    PINS_CHANGED, PINS_TIMER, PreviewOrder, SHELL_HOOK, SHOW_HOOK, SYNC_DELAY_MS, SYNC_TIMER,
+    TASKBAR_CREATED, TASKBAR_DELAY_MS, TASKBAR_MAX_ATTEMPTS, TASKBAR_PREFS_CHANGED, TASKBAR_TAKEN,
+    TASKBAR_TIMER, UPDATE_AFTER_START, UPDATE_EVERY, UPDATE_RETRY, UPDATE_TIMER,
+    VISUAL_WINDOW_CLASS, WINDOW_CLASS,
     events::{on_win_event, wndproc},
     feedback::query_bin_in_background,
     millis,
@@ -237,6 +237,7 @@ pub fn run() -> Result<()> {
     // SAFETY: The thread is already a single-threaded COM apartment (see
     // `main`); OLE adds drag and drop on top of it and is released at the end.
     unsafe { OleInitialize(None).context("inicio: inicializar OLE")? };
+    crate::shelf::reset();
 
     unsafe {
         let instance = GetModuleHandleW(None)?;
@@ -297,6 +298,7 @@ pub fn run() -> Result<()> {
             taskbar_retry: false,
             taskbar_attempts: 0,
             fullscreen: false,
+            behind_lock_screen: false,
             smart_hidden: false,
             peek_until: None,
             moving_since: None,
@@ -363,6 +365,8 @@ pub fn run() -> Result<()> {
             hovered: None,
             preview_candidate: None,
             preview: None,
+            jump_lists: crate::jump_lists::JumpLists::default(),
+            desktop_corner: None,
             group_view: None,
             group_was_open: None,
             folder_stack: None,
@@ -379,6 +383,7 @@ pub fn run() -> Result<()> {
             control_center: None,
             notification_center: None,
             notifications_watch: None,
+            quiet: None,
             tray_panel: None,
             battery_alert: None,
             battery_tracker: crate::battery_alert::LowBatteryTracker::default(),
@@ -408,16 +413,19 @@ pub fn run() -> Result<()> {
         let _ = SetConsoleCtrlHandler(None, false);
         let _ = SetConsoleCtrlHandler(Some(on_console_ctrl), true);
 
+        // Replace any broken `shell:AppsFolder\Microsoft.Windows.Explorer` pin
+        // imported before File Explorer was excluded from targetless shortcuts.
+        app.migrate_legacy_explorer_pin();
         // Apps uninstalled while Muelle was closed leave the dock.
         muelle_shell::log::line("inicio: aplicaciones y anclajes");
         if app.prune_missing_apps() {
             save_settings(&app.roster, &app.config);
         }
         // Pins and unpins made on the Windows taskbar while Muelle was closed.
-        // Already pruned just above: resolving every pin again is slow at sign-in.
-        if let Err(error) = app.apply_taskbar_pins(false) {
-            eprintln!("muelle: apps fijadas de la barra de Windows: {error:#}");
-        }
+        // Defer resolving COM shortcuts until after the Dock's first frame so
+        // cold boot I/O does not stall startup.
+        // SAFETY: `input` is this live window on its owning UI thread.
+        SetTimer(Some(input), PINS_TIMER, 2_000, None);
         muelle_shell::log::line("inicio: composición inicial del Dock");
         app.sync().context("inicio: componer el Dock")?;
         // `sync` recomposes only when the list changes; run it unconditionally at startup.
@@ -429,6 +437,7 @@ pub fn run() -> Result<()> {
         // while Explorer itself starts at sign-in).
         app.request_taskbar(false)
             .context("inicio: ocultar la barra de Windows")?;
+        app.sync_desktop_corner();
         // The menu bar waits until the dock's first frame is on screen. It
         // takes ~150 ms warm, but 2-5 s at sign-in while Explorer starts (its
         // strip is reserved through Explorer), and composition cannot show
@@ -576,6 +585,7 @@ pub fn run() -> Result<()> {
         })
     });
     APP.set(None);
+    crate::shelf::clear();
     // SAFETY: Balances `OleInitialize` above, on the same thread.
     unsafe { OleUninitialize() };
     // Wait for taskbar takeover to finish before restoring it.

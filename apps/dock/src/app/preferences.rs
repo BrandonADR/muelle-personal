@@ -26,6 +26,44 @@ pub(super) fn explorer_id() -> String {
     ))
 }
 
+fn is_legacy_explorer_pin(id: &str) -> bool {
+    id.strip_prefix("shell:AppsFolder\\")
+        .is_some_and(|aumid| aumid.eq_ignore_ascii_case(muelle_shell::pins::EXPLORER_APP_ID))
+}
+
+/// Replaces any `shell:AppsFolder\Microsoft.Windows.Explorer` pin imported by
+/// older versions (whose `explorer.exe` windows never carry that AUMID) with
+/// the built-in Explorer pin. Returns `(changed, enable_pin_explorer)`.
+fn migrate_legacy_explorer_pin(config: &mut Config, roster: &mut Roster) -> (bool, bool) {
+    let pinned_legacy: Vec<String> = roster
+        .pinned_apps()
+        .into_iter()
+        .filter(|id| is_legacy_explorer_pin(id))
+        .collect();
+    let recent_legacy: Vec<String> = roster
+        .recent()
+        .iter()
+        .filter(|id| is_legacy_explorer_pin(id))
+        .cloned()
+        .collect();
+    if pinned_legacy.is_empty() && recent_legacy.is_empty() {
+        return (false, false);
+    }
+    let was_pinned = !pinned_legacy.is_empty();
+    for id in &pinned_legacy {
+        roster.unpin(id);
+    }
+    for id in &recent_legacy {
+        roster.forget_recent(id);
+    }
+    let enable = was_pinned && !config.pin_explorer;
+    if enable {
+        config.pin_explorer = true;
+        apply_explorer_pin(roster, true);
+    }
+    (true, enable)
+}
+
 /// Saved settings or, on first launch, the defaults with the apps pinned to
 /// the Windows taskbar.
 pub(super) fn load_config() -> Config {
@@ -188,9 +226,12 @@ impl App {
         if config == self.config {
             return Ok(());
         }
-        if config.weather_temperature_unit != self.config.weather_temperature_unit {
+        if config.weather_temperature_unit != self.config.weather_temperature_unit
+            || config.weather_style != self.config.weather_style
+        {
             let mut presentation = self.config.clone();
             presentation.weather_temperature_unit = config.weather_temperature_unit;
+            presentation.weather_style = config.weather_style;
             if presentation == config {
                 // Repaint cached weather only. Keep requests, deadlines, open
                 // selections, other popups and the companion untouched.
@@ -372,6 +413,27 @@ impl App {
         self.refresh()
     }
 
+    /// Migrates any legacy `shell:AppsFolder\Microsoft.Windows.Explorer` pin
+    /// left by older versions to the built-in Explorer pin and persists it.
+    pub(super) fn migrate_legacy_explorer_pin(&mut self) {
+        let (changed, enable_pin_explorer) =
+            migrate_legacy_explorer_pin(&mut self.config, &mut self.roster);
+        if !changed {
+            return;
+        }
+        save_settings(&self.roster, &self.config);
+        // Settings owns this preference: only it changes on disk.
+        if enable_pin_explorer
+            && let Err(error) = muelle_config::update(&muelle_config::default_path(), |saved| {
+                let mut saved = saved.unwrap_or_else(|| self.config.clone());
+                saved.pin_explorer = true;
+                Ok(saved)
+            })
+        {
+            eprintln!("muelle: {error}");
+        }
+    }
+
     /// Removes apps that were uninstalled, so no broken icon stays behind, as
     /// the Windows taskbar drops them: pinned apps (in groups too) and recent
     /// apps (issue #25). Returns whether anything changed.
@@ -419,6 +481,9 @@ impl App {
     pub(super) fn apply_menu_bar_setting(&mut self) {
         // Never from tests: it writes the real settings of Claude Code.
         if !cfg!(test) {
+            if !self.config.shelf() {
+                crate::shelf::clear();
+            }
             crate::claude::sync_settings(
                 self.config.menu_bar && self.config.menu_bar_island_ai_notices,
             );
@@ -447,6 +512,8 @@ impl App {
             claude_notices: self.config.menu_bar_island_ai_notices,
             island_merged: self.config.menu_bar_island_merged,
             island_cover_tint: self.config.menu_bar_island_cover_tint,
+            island_dark_popups: self.config.menu_bar_island_dark_popups,
+            shelf: self.config.menu_bar_shelf,
             // With the weekly limit or without percentages the usage changes
             // width: size it by what it shows, with the usual spaces unless
             // they were set by hand.
@@ -478,7 +545,8 @@ impl App {
         if let Some(bar) = &mut self.menubar {
             bar.set_clock_target(self.config.menu_bar_clock_target.as_deref());
             let applied = bar
-                .set_auto_hide(self.config.menu_bar_auto_hide)
+                .set_tray_order(&self.gfx, &self.config.tray_order())
+                .and_then(|()| bar.set_auto_hide(self.config.menu_bar_auto_hide))
                 .and_then(|()| bar.set_smart_hide(self.config.menu_bar_smart_hide))
                 .and_then(|()| bar.set_usage_enabled(&self.gfx, self.config.ai_usage))
                 .and_then(|()| bar.set_media_enabled(&self.gfx, self.config.menu_bar_music))
@@ -580,6 +648,18 @@ impl App {
     }
 }
 
+/// Persists only the order of the menu bar's tray icons.
+pub(super) fn save_tray_order(config: &Config) {
+    let order = config.menu_bar_tray_order.iter().cloned();
+    let patch = serde_json::Map::from_iter([(
+        "menuBarTrayOrder".to_owned(),
+        serde_json::Value::from_iter(order),
+    )]);
+    if let Err(error) = muelle_config::update_preferences(&muelle_config::default_path(), patch) {
+        muelle_shell::log::line(&format!("orden de la bandeja: {error:#}"));
+    }
+}
+
 fn dock_geometry_only(previous: &Config, next: &Config) -> bool {
     *next
         == Config {
@@ -593,7 +673,10 @@ fn dock_geometry_only(previous: &Config, next: &Config) -> bool {
             icon_tiles: next.icon_tiles,
             icon_tile_colors: next.icon_tile_colors.clone(),
             icon_tile_style: next.icon_tile_style,
+            icon_tile_scale: next.icon_tile_scale,
             icon_tint: next.icon_tint.clone(),
+            explorer_icon: next.explorer_icon,
+            start_icon: next.start_icon,
             ..previous.clone()
         }
 }
@@ -752,7 +835,9 @@ mod dock_preferences_tests {
         let saved = hide_fixed_item(&file.0, Role::Start)?;
         assert!(!saved.show_downloads && !saved.show_trash && !saved.show_start);
         assert_eq!(saved.pinned, initial.pinned);
-        assert_eq!(saved.shortcuts_folder, initial.shortcuts_folder);
+        assert!(saved.shortcuts_folder.is_none());
+        assert_eq!(saved.pinned_folders.len(), 1);
+        assert_eq!(saved.pinned_folders[0].path, "C:\\Projects");
         assert!(!saved.mascot);
         let before = std::fs::read(&file.0)?;
         assert!(hide_fixed_item(&file.0, Role::App).is_err());

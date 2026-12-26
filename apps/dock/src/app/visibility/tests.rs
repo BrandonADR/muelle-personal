@@ -74,6 +74,7 @@ impl Fixture {
             taskbar_retry: false,
             taskbar_attempts: 0,
             fullscreen: false,
+            behind_lock_screen: false,
             smart_hidden: false,
             peek_until: None,
             moving_since: None,
@@ -133,6 +134,7 @@ impl Fixture {
             control_center: None,
             notification_center: None,
             notifications_watch: None,
+            quiet: None,
             tray_panel: None,
             battery_alert: None,
             battery_tracker: crate::battery_alert::LowBatteryTracker::default(),
@@ -152,6 +154,8 @@ impl Fixture {
             hovered: None,
             preview_candidate: None,
             preview: None,
+            jump_lists: crate::jump_lists::JumpLists::default(),
+            desktop_corner: None,
             group_view: None,
             group_was_open: None,
             folder_stack: None,
@@ -622,6 +626,7 @@ fn native_weather_hover_keeps_the_dock_open_and_disabling_releases_it() -> Resul
         revision: 0,
         language: muelle_config::Language::En,
         temperature_unit: Default::default(),
+        style: Default::default(),
     };
     let make_card = |gfx: &Gfx| {
         Card::new(

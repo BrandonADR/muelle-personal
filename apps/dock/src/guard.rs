@@ -470,10 +470,12 @@ fn probe(pid: u32) -> Probe {
 fn restore_desktop() {
     // If the dock exited cleanly, repeating its restoration is harmless.
     taskbar::give_back_on_exit();
+    muelle_shell::desktop_icons::finish();
     // And the taskbar's overlay calls, if the dock still held them.
     muelle_shell::taskband::restore_after_exit();
     // Restore Windows' native cursor scheme if Muelle had applied macOS cursors.
     muelle_shell::mac_cursor::restore_unconditional();
+    muelle_shell::power_mode::restore_saver();
     // The dock turns off window transitions while it runs (genie effect); if
     // it died without restoring them, do it here.
     // The opt-in workspace mode can also have calmed windows on other desktops.

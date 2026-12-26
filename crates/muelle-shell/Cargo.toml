@@ -20,6 +20,7 @@ windows = { workspace = true, features = [
     "Foundation_Collections",
     "Wdk_System_Threading",
     "Networking_Connectivity",
+    "UI_Notifications",
     "Win32_Devices_Bluetooth",
     "Win32_Devices_Display",
     "Win32_Foundation",

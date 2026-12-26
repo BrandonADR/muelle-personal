@@ -5,6 +5,7 @@ import claudeLogo from "./assets/usage/claude.svg";
 import codexLogo from "./assets/usage/codex.svg";
 import downloadsIcon from "./assets/icons/downloads.webp";
 import explorerIcon from "./assets/icons/file-explorer.webp";
+import finderIcon from "./assets/icons/finder.webp";
 import trashIcon from "./assets/icons/recycle-bin.webp";
 
 const PATHS = {
@@ -440,7 +441,36 @@ export function IconStylePreview({ style, tint }: { style: "original" | "light" 
   </span>;
 }
 
-export function DockItemPreview({ item }: { item: "start" | "explorer" | "downloads" | "trash" }) {
+const START_LOGO = <svg className="dock-item" viewBox="-2.62 -2.62 14.5 14.5" aria-hidden="true">
+  <defs>
+    <radialGradient id="start-logo-grey" cx="4.625" cy="4.625" r="4.625" gradientUnits="userSpaceOnUse">
+      <stop stopColor="#cdcdcf" /><stop offset=".430686" stopColor="#c7c7c9" /><stop offset="1" stopColor="#d7d7d7" />
+    </radialGradient>
+    <linearGradient id="start-logo-lit" x1=".625" y1=".625" x2="4.625" y2="4.625" gradientUnits="userSpaceOnUse">
+      <stop offset=".514473" stopColor="#fff" /><stop offset=".870412" stopColor="#ccccce" />
+    </linearGradient>
+  </defs>
+  <rect width="4.42" height="4.42" fill="url(#start-logo-lit)" />
+  {[[4.83, 0], [0, 4.83], [4.83, 4.83]].map(([x, y]) => <rect key={`${x}-${y}`} x={x} y={y} width="4.42" height="4.42" fill="url(#start-logo-grey)" />)}
+</svg>;
+
+type DockItem = "start" | "start-logo" | "explorer" | "finder" | "downloads" | "trash";
+
+export function DockIconPreview({ item }: { item: DockItem }) {
+  return <span className="preview-density">
+    <span className="preview-dock preview-icon-style" data-style="original">
+      <DockItemPreview item={item} />
+    </span>
+  </span>;
+}
+
+export function DockItemPreview({ item }: { item: DockItem }) {
+  if (item === "start-logo") {
+    return START_LOGO;
+  }
+  if (item === "finder") {
+    return <img className="dock-item" src={finderIcon} alt="" />;
+  }
   if (item === "start") {
     return <svg className="dock-item" viewBox="0 0 48 48" aria-hidden="true">
       <defs><linearGradient id="start-tile" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#66ccff" /><stop offset="1" stopColor="#0a6bf2" /></linearGradient></defs>

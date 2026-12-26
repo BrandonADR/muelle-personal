@@ -483,5 +483,21 @@
     "macCursorSize":  "Pointer size",
     "macCursorSizeHint":  "Adjust the on-screen size of the macOS pointer.",
     "macCursorShadow":  "Pointer shadow",
-    "macCursorShadowHint":  "Adds a soft drop shadow beneath the pointer for better contrast."
+    "macCursorShadowHint":  "Adds a soft drop shadow beneath the pointer for better contrast.",
+    "iconTileScale":  "Taille des fonds",
+    "iconTileScaleHint":  "Ajuste la marge du fond arrondi et la taille de l\u0027icône intérieure sans modifier la hauteur du Dock.",
+    "iconTileScaleReset":  "Réinitialiser",
+    "explorerIcon":  "Icône de l’Explorateur de fichiers",
+    "explorerIconNative":  "Windows",
+    "explorerIconFinder":  "Finder de macOS",
+    "startIcon":  "Icône de Démarrer",
+    "startIconTile":  "Fond bleu",
+    "startIconLogo":  "Logo seul",
+    "menuBarIslandDarkPopups":  "Panneaux sombres comme l\u0027île",
+    "menuBarIslandDarkPopupsHint":  "Les panneaux multimédia et d\u0027utilisation de l\u0027IA adoptent le même style sombre que l\u0027île.",
+    "menuBarShelf":  "Étagère",
+    "menuBarShelfHint":  "Déposez des fichiers sur l’île pour en garder une copie, puis faites-les glisser vers n’importe quelle application. Jusqu’à 512 Mo par fichier et 2 Go au total ; elle se vide quand Muelle se ferme.",
+    "weatherStyle":  "Style",
+    "weatherStyleSky":  "Ciel",
+    "weatherStyleGlass":  "Verre"
 }

@@ -483,5 +483,21 @@
     "macCursorSize":  "Tamaño del puntero",
     "macCursorSizeHint":  "Ajusta el tamaño del puntero macOS en pantalla.",
     "macCursorShadow":  "Sombra del puntero",
-    "macCursorShadowHint":  "Agrega una sombra suave debajo del puntero para mejorar el contraste."
+    "macCursorShadowHint":  "Agrega una sombra suave debajo del puntero para mejorar el contraste.",
+    "iconTileScale":  "Tamaño de los fondos",
+    "iconTileScaleHint":  "Ajusta el margen del fondo redondeado y el tamaño del icono interior sin cambiar la altura del Dock.",
+    "iconTileScaleReset":  "Restablecer",
+    "explorerIcon":  "Icono del Explorador de archivos",
+    "explorerIconNative":  "Windows",
+    "explorerIconFinder":  "Finder de macOS",
+    "startIcon":  "Icono de Inicio",
+    "startIconTile":  "Fondo azul",
+    "startIconLogo":  "Solo el logo",
+    "menuBarIslandDarkPopups":  "Popups oscuros como la isla",
+    "menuBarIslandDarkPopupsHint":  "Los popups de multimedia y uso de IA usan el mismo tema oscuro que la isla.",
+    "menuBarShelf":  "Estantería",
+    "menuBarShelfHint":  "Suelta archivos sobre la isla para guardar una copia y arrástralos después a cualquier aplicación. Hasta 512 MB por archivo y 2 GB en total; se vacía al salir de Muelle.",
+    "weatherStyle":  "Estilo",
+    "weatherStyleSky":  "Cielo",
+    "weatherStyleGlass":  "Vidrio"
 }

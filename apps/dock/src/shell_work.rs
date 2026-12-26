@@ -132,8 +132,13 @@ impl Action {
                 }
             }
             // Through its shortcut when it has one with arguments (issue #8).
+            // One open in the notification area is asked for its window.
             Self::Open { id } => {
-                launcher::open(&muelle_shell::pins::launch_target(&id).unwrap_or(id))?
+                let reopen = muelle_shell::tracker::has_hidden_main_window(&id)
+                    .then(|| muelle_shell::pins::reopen_target(&id))
+                    .flatten();
+                let target = reopen.or_else(|| muelle_shell::pins::launch_target(&id));
+                launcher::open(&target.unwrap_or(id))?;
             }
             Self::OpenAsAdmin { id } => {
                 launcher::open_as_admin(&muelle_shell::pins::launch_target(&id).unwrap_or(id))?;

@@ -48,6 +48,10 @@ const FRAME_HOST_CLASS: &str = "ApplicationFrameWindow";
 /// The window class of a UWP or shell surface outside an app frame.
 const CORE_WINDOW_CLASS: &str = "Windows.UI.Core.CoreWindow";
 
+mod hidden;
+
+pub use hidden::{has_hidden_main_window, hidden_main_windows};
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TrackedWindow {
     pub hwnd: isize,
@@ -77,6 +81,10 @@ pub struct WindowTracker {
     /// Native dialogs owned by disposable child copies of our own executable
     /// (such as `--shell-worker` for emptying the Recycle Bin, issue #170).
     ignored_helpers: HashSet<isize>,
+    /// Windows that were on screen and that their app hid without closing
+    /// them, as WeChat, Discord or Steam do when they go to the notification
+    /// area. They keep their entry in `app_ids`.
+    hidden: HashSet<isize>,
 }
 
 impl WindowTracker {
@@ -157,15 +165,47 @@ impl WindowTracker {
             })
             .collect();
 
+        self.hidden = self
+            .app_ids
+            .iter()
+            .filter(|(hwnd, id)| {
+                windows.iter().all(|window| window.hwnd != **hwnd)
+                    && hidden::keeps_app_open(id)
+                    && hidden::is_hidden(HWND(**hwnd as *mut _))
+            })
+            .map(|(hwnd, _)| *hwnd)
+            .collect();
         // Remove closed windows because Windows reuses their handles.
-        self.app_ids
-            .retain(|hwnd, _| windows.iter().any(|window| window.hwnd == *hwnd));
+        let hidden = &self.hidden;
+        self.app_ids.retain(|hwnd, _| {
+            hidden.contains(hwnd) || windows.iter().any(|window| window.hwnd == *hwnd)
+        });
         self.ignored_helpers.retain(|hwnd| {
             candidates
                 .iter()
                 .any(|candidate| candidate.0 as isize == *hwnd)
         });
         windows
+    }
+
+    /// Apps with a window hidden since it was last seen on screen, as of the
+    /// last `list`: still open, in the notification area.
+    #[must_use]
+    pub fn hidden_apps(&self) -> Vec<String> {
+        let mut apps: Vec<String> = self
+            .hidden
+            .iter()
+            .filter_map(|hwnd| self.app_ids.get(hwnd).cloned())
+            .collect();
+        apps.sort_unstable();
+        apps.dedup();
+        apps
+    }
+
+    /// Whether `hwnd` is one of the windows behind `hidden_apps`.
+    #[must_use]
+    pub fn is_hidden_window(&self, hwnd: isize) -> bool {
+        self.hidden.contains(&hwnd)
     }
 }
 
@@ -642,6 +682,26 @@ fn is_shell_overlay_host(image: &str) -> bool {
     system && HOSTS.iter().any(|host| name.eq_ignore_ascii_case(host))
 }
 
+/// Whether the lock screen is in front: Windows' own LockApp.
+#[must_use]
+pub fn foreground_is_lock_screen() -> bool {
+    let mut pid = 0u32;
+    // SAFETY: Read-only queries of the foreground window and its process id.
+    unsafe {
+        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid));
+    }
+    process_image(pid).is_some_and(|image| is_lock_app(&image))
+}
+
+fn is_lock_app(image: &str) -> bool {
+    let name = image.rsplit(['\\', '/']).next().unwrap_or(image);
+    // Only Windows' copy, as for the overlay hosts.
+    let system = image
+        .get(..11)
+        .is_some_and(|root| root.eq_ignore_ascii_case(r"C:\Windows\"));
+    system && name.eq_ignore_ascii_case("LockApp.exe")
+}
+
 /// Muelle's full-screen launcher, which runs in a process of its own and keeps
 /// the dock and the bar on screen.
 pub fn is_launcher(hwnd: HWND) -> bool {
@@ -819,7 +879,8 @@ pub fn task_switcher_state() -> Option<bool> {
 
 /// Hidden by the system although "visible": on another virtual desktop, or
 /// a suspended Store app.
-pub(crate) fn is_cloaked(hwnd: HWND) -> bool {
+#[must_use]
+pub fn is_cloaked(hwnd: HWND) -> bool {
     cloak_state(hwnd) != 0
 }
 

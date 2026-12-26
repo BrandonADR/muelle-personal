@@ -5,6 +5,8 @@
 mod fixture;
 #[path = "tray/native.rs"]
 mod native;
+#[path = "tray/order.rs"]
+pub mod order;
 #[path = "tray/registry.rs"]
 mod registry;
 pub fn registry_path() -> windows::core::PCWSTR {
@@ -194,9 +196,14 @@ impl Watch {
                                 .icons()
                                 .iter()
                                 .find(|i| i.id == record.id && i.png.as_ref() == png);
-                            let image = previous
-                                .map(|i| i.image.clone())
-                                .or_else(|| decode(&png).map(Arc::new));
+                            let image = previous.map(|i| i.image.clone()).or_else(|| {
+                                // Windows can keep a blank picture of an
+                                // icon: the app's own stands in (#340).
+                                decode(&png)
+                                    .filter(is_visible)
+                                    .or_else(|| app_icon(record.executable.as_deref()?))
+                                    .map(Arc::new)
+                            });
                             let Some(image) = image else {
                                 continue;
                             };
@@ -270,6 +277,19 @@ impl Drop for Watch {
         let _ = self.signal.sender.try_send(Command::Refresh);
         // No join on UI: bounded UIA transactions and COM teardown stay on worker.
     }
+}
+
+fn is_visible(image: &IconImage) -> bool {
+    image
+        .bgra
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|pixel| pixel[3] != 0)
+}
+
+fn app_icon(executable: &std::path::Path) -> Option<IconImage> {
+    muelle_shell::icons::load_icon(executable.to_str()?, 32).ok()
 }
 
 fn decode(bytes: &[u8]) -> Option<IconImage> {

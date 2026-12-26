@@ -11,6 +11,7 @@ pub const MAX_DEVICES: usize = 32;
 pub enum Kind {
     Mouse,
     Headset,
+    Keyboard,
 }
 
 impl Kind {
@@ -18,6 +19,8 @@ impl Kind {
         categories.iter().find_map(|category| {
             if category == "Input.Mouse" {
                 Some(Self::Mouse)
+            } else if category == "Input.Keyboard" {
+                Some(Self::Keyboard)
             } else if category == "Audio.Headphones"
                 || category.starts_with("Communication.Headset")
             {
@@ -75,11 +78,11 @@ impl Snapshot {
 
     /// Stable representatives, one of each category. A source failure never
     /// presents a previous percentage as a current reading.
-    pub fn compact(&self) -> [Option<&Device>; 2] {
+    pub fn compact(&self) -> [Option<&Device>; 3] {
         if self.state != State::Ready {
-            return [None, None];
+            return [None, None, None];
         }
-        [Kind::Mouse, Kind::Headset].map(|kind| {
+        [Kind::Mouse, Kind::Headset, Kind::Keyboard].map(|kind| {
             self.devices
                 .iter()
                 .find(|device| device.kind == kind && device.active_audio)
@@ -108,17 +111,21 @@ pub fn assemble(endpoints: Vec<Endpoint>, levels: BTreeMap<String, BTreeSet<u8>>
             .copied()
             .filter(|value| *value <= 100)
             .collect();
-        let percent = if values.len() == 1 {
-            values.first().copied()
-        } else {
-            None
+        let (percent, conflicting) = match values.len() {
+            0 => (None, false),
+            1 => (values.first().copied(), false),
+            // True wireless earbuds can expose separate live battery nodes for
+            // left/right buds (or buds + case) under one container. Report the
+            // lowest bud level instead of discarding it as a conflict (#234).
+            _ if endpoint.kind == Kind::Headset => (values.first().copied(), false),
+            _ => (None, true),
         };
         let device = Device {
             id: endpoint.id.clone(),
             name: endpoint.name,
             kind: endpoint.kind,
             percent,
-            conflicting: values.len() > 1,
+            conflicting,
             active_audio: false,
         };
         // A2DP, hands-free and BLE endpoints may describe the same accessory.
@@ -179,6 +186,22 @@ mod tests {
         assert!(rows[2].conflicting);
     }
     #[test]
+    fn headset_with_multiple_bud_levels_reports_lowest_without_conflict() {
+        let headset = Endpoint {
+            id: "buds".into(),
+            name: "Wireless Earbuds".into(),
+            kind: Kind::Headset,
+            connected: Some(true),
+        };
+        let rows = assemble(
+            vec![headset],
+            BTreeMap::from([("buds".into(), BTreeSet::from([78, 84, 100]))]),
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].percent, Some(78));
+        assert!(!rows[0].conflicting);
+    }
+    #[test]
     fn identities_not_names_deduplicate_endpoints() {
         let rows = assemble(
             vec![
@@ -213,6 +236,10 @@ mod tests {
         assert_eq!(
             Kind::from_categories(&["Input.Mouse".into()]),
             Some(Kind::Mouse)
+        );
+        assert_eq!(
+            Kind::from_categories(&["Input.Keyboard".into()]),
+            Some(Kind::Keyboard)
         );
         assert_eq!(
             Kind::from_categories(&["Communication.Headset.Wireless".into()]),

@@ -483,5 +483,21 @@
     "macCursorSize":  "Pointer size",
     "macCursorSizeHint":  "Adjust the on-screen size of the macOS pointer.",
     "macCursorShadow":  "Pointer shadow",
-    "macCursorShadowHint":  "Adds a soft drop shadow beneath the pointer for better contrast."
+    "macCursorShadowHint":  "Adds a soft drop shadow beneath the pointer for better contrast.",
+    "iconTileScale":  "Tamanho dos fundos",
+    "iconTileScaleHint":  "Ajusta a margem do fundo arredondado e o tamanho do ícone interno sem alterar a altura do Dock.",
+    "iconTileScaleReset":  "Redefinir",
+    "explorerIcon":  "Ícone do Explorador de Arquivos",
+    "explorerIconNative":  "Windows",
+    "explorerIconFinder":  "Finder do macOS",
+    "startIcon":  "Ícone Iniciar",
+    "startIconTile":  "Fundo azul",
+    "startIconLogo":  "Só o logotipo",
+    "menuBarIslandDarkPopups":  "Popups escuros como a ilha",
+    "menuBarIslandDarkPopupsHint":  "Os popups de mídia e uso de IA usam o mesmo estilo escuro da ilha.",
+    "menuBarShelf":  "Prateleira",
+    "menuBarShelfHint":  "Solte arquivos sobre a ilha para guardar uma cópia e depois arraste-os para qualquer aplicativo. Até 512 MB por arquivo e 2 GB no total; ela se esvazia ao sair do Muelle.",
+    "weatherStyle":  "Estilo",
+    "weatherStyleSky":  "Céu",
+    "weatherStyleGlass":  "Vidro"
 }

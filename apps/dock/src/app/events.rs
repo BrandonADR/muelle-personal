@@ -35,9 +35,9 @@ use super::{
     HSHELL_WINDOWACTIVATED, HSHELL_WINDOWCREATED, HSHELL_WINDOWDESTROYED, LAST_FRONT, LEAVE_TIMER,
     MASCOT_TIMER, MENU_BAR_START, NOTIFICATIONS_CHANGED, OSD_AUDIO_CHANGED, OSD_BRIGHTNESS_CHANGED,
     OSD_VOLUME_KEY, Outside, PBT_APMPOWERSTATUSCHANGE, PBT_APMRESUMEAUTOMATIC,
-    PBT_POWERSETTINGCHANGE, PINS_CHANGED, PINS_DELAY_MS, PINS_TIMER, PREVIEW_TIMER,
-    REFRESH_DELAY_MS, REFRESH_TIMER, SHELL_HOOK, SPI_SETWORKAREA, SPRING_TIMER, START_FROM_KEY,
-    SWITCHER_TIMER, SYNC_DELAY_MS, SYNC_TIMER, TASKBAR_CREATED, TASKBAR_DELAY_MS,
+    PBT_POWERSETTINGCHANGE, PINS_CHANGED, PINS_DELAY_MS, PINS_TIMER, PREVIEW_TIMER, QUIET_CHANGED,
+    REFRESH_DELAY_MS, REFRESH_TIMER, SHELL_HOOK, SPI_SETWORKAREA, SPRING_TIMER, STAND_IN_TIMER,
+    START_FROM_KEY, SWITCHER_TIMER, SYNC_DELAY_MS, SYNC_TIMER, TASKBAR_CREATED, TASKBAR_DELAY_MS,
     TASKBAR_PREFS_CHANGED, TASKBAR_TAKEN, TASKBAR_TIMER, TRIM_TIMER, UPDATE_TIMER, WELCOME_TIMER,
     WM_MOUSELEAVE, WM_POWERBROADCAST, app_busy,
     feedback::query_bin_in_background,
@@ -57,6 +57,15 @@ static DISPLAYS_CHANGED: AtomicBool = AtomicBool::new(false);
 /// A DWM/theme/session/resume event arrived that may require recreating the
 /// Dock's host-backdrop composition surface once the coalesced refresh runs.
 static BACKDROP_HOST_REBUILD: AtomicBool = AtomicBool::new(false);
+
+/// Recovers every host backdrop, the menu bar's too, on the coalesced
+/// refresh of `hwnd`: after an unlock, and when the dock comes back from the
+/// lock screen, which may have covered the desktop when the bar was made.
+pub(super) fn queue_backdrop_recovery(hwnd: HWND) {
+    BACKDROP_HOST_REBUILD.store(true, Ordering::Relaxed);
+    // SAFETY: `hwnd` is the dock's live window on its owning UI thread.
+    unsafe { SetTimer(Some(hwnd), REFRESH_TIMER, REFRESH_DELAY_MS, None) };
+}
 
 fn queue_backdrop_refresh(hwnd: HWND) {
     if hwnd.0.is_null() || BACKDROP_PENDING.swap(true, Ordering::Relaxed) {
@@ -138,6 +147,20 @@ pub(super) unsafe extern "system" fn on_win_event(
             launcher::follow_panel(hwnd);
             launcher::hide_hidden_icons_tooltip(hwnd);
             muelle_shell::osd_keys::hide_native_osd_window(hwnd, true);
+        }
+    } else if event == windows::Win32::UI::WindowsAndMessaging::EVENT_OBJECT_DESTROY {
+        // An app in the notification area that quits: the shell hook only
+        // reports windows that were on screen.
+        let mut closed = app_busy();
+        if child == 0 && !closed {
+            with_app("app de la bandeja cerrada", |app| {
+                closed = app.tracker.is_hidden_window(hwnd.0 as isize);
+                Ok(())
+            });
+        }
+        if child == 0 && closed {
+            // SAFETY: A timer on our own window.
+            unsafe { SetTimer(Some(main_window()), SYNC_TIMER, SYNC_DELAY_MS, None) };
         }
     } else if event == EVENT_SYSTEM_MOVESIZEEND {
         if app_busy() {
@@ -358,6 +381,8 @@ pub fn menu_bar_mirror_event(hwnd: HWND, event: crate::menubar::MirrorEvent) -> 
             match event {
                 MirrorEvent::Context(x, y) => context = Some((x, y)),
                 MirrorEvent::Press(x, y) => {
+                    bar.press_shelf(x, y);
+                    bar.press_tray(x, y);
                     if !bar.press_progress(&gfx, x, y)?
                         && !bar.press_library_search(&gfx, x, y)?
                         && !bar.press_library_scroll(&gfx, x, y)?
@@ -366,6 +391,7 @@ pub fn menu_bar_mirror_event(hwnd: HWND, event: crate::menubar::MirrorEvent) -> 
                     }
                 }
                 MirrorEvent::Release(x, y) => {
+                    let tray = bar.release_tray(true);
                     let seek = bar.release_progress(Some(x));
                     let search = bar.release_library_search(&gfx, Some(x))?;
                     let library = bar.release_library_scroll(&gfx, Some(y))?;
@@ -373,11 +399,12 @@ pub fn menu_bar_mirror_event(hwnd: HWND, event: crate::menubar::MirrorEvent) -> 
                     if seek {
                         bar.progress_tick(&gfx)?;
                     }
-                    if !seek && !search && !library && !volume {
+                    if !tray && !seek && !search && !library && !volume {
                         click = Some((x, y));
                     }
                 }
                 MirrorEvent::CaptureLost => {
+                    bar.release_tray(false);
                     bar.release_progress(None);
                     bar.release_library_search(&gfx, None)?;
                     bar.release_library_scroll(&gfx, None)?;
@@ -402,6 +429,7 @@ pub fn menu_bar_mirror_event(hwnd: HWND, event: crate::menubar::MirrorEvent) -> 
         if let Some((x, y)) = context {
             return context_menu_bar(app, hwnd.0 as isize, x, y);
         }
+        share_tray_order(app, hwnd.0 as isize)?;
         match click {
             Some((x, y)) => press_menu_bar(app, hwnd.0 as isize, x, y),
             None => Ok(None),
@@ -412,6 +440,10 @@ pub fn menu_bar_mirror_event(hwnd: HWND, event: crate::menubar::MirrorEvent) -> 
 
 pub fn menu_bar_slider_press(x: f32, y: f32) {
     with_app("volumen", |app| {
+        if let Some(bar) = &mut app.menubar {
+            bar.press_shelf(x, y);
+            bar.press_tray(x, y);
+        }
         if let Some(bar) = &mut app.menubar
             && !bar.press_progress(&app.gfx, x, y)?
             && !bar.press_library_search(&app.gfx, x, y)?
@@ -431,18 +463,56 @@ pub fn menu_bar_scrolled(point: POINT, delta: i16) -> bool {
 }
 
 pub fn menu_bar_slider_release(point: Option<(f32, f32)>) -> bool {
-    with_app_value("control multimedia", |app| match &mut app.menubar {
-        Some(bar) => {
-            let seek = bar.release_progress(point.map(|point| point.0));
-            let search = bar.release_library_search(&app.gfx, point.map(|point| point.0))?;
-            let library = bar.release_library_scroll(&app.gfx, point.map(|point| point.1))?;
-            let volume = bar.release_volume(point)?;
-            if seek {
-                bar.progress_tick(&app.gfx)?;
-            }
-            Ok(seek || search || library || volume)
+    with_app_value("control multimedia", |app| {
+        let Some(bar) = &mut app.menubar else {
+            return Ok(false);
+        };
+        let window = bar.window().0 as isize;
+        let tray = bar.release_tray(point.is_some());
+        let seek = bar.release_progress(point.map(|point| point.0));
+        let search = bar.release_library_search(&app.gfx, point.map(|point| point.0))?;
+        let library = bar.release_library_scroll(&app.gfx, point.map(|point| point.1))?;
+        let volume = bar.release_volume(point)?;
+        if seek {
+            bar.progress_tick(&app.gfx)?;
         }
-        None => Ok(false),
+        share_tray_order(app, window)?;
+        Ok(tray || seek || search || library || volume)
+    })
+}
+
+fn share_tray_order(app: &mut App, window: isize) -> Result<()> {
+    let Some(bar) = &mut app.menubar else {
+        return Ok(());
+    };
+    if let Some(order) = bar.share_tray_order(&app.gfx, window)?
+        && order != app.config.tray_order()
+    {
+        app.config.menu_bar_tray_order = order.iter().map(u64::to_string).collect();
+        super::preferences::save_tray_order(&app.config);
+    }
+    Ok(())
+}
+
+/// The island's shelf changed: the primary bar redraws, and its copies.
+pub fn menu_bar_shelf_changed() {
+    with_app("estantería de la isla", |app| match &mut app.menubar {
+        Some(bar) => bar.refresh(&app.gfx),
+        None => Ok(()),
+    });
+}
+
+/// Files dragged over the menu bar whose window is `window`, or its copy on
+/// another display. Returns whether a drop there would keep a copy.
+pub fn shelf_drag(window: isize, event: crate::menubar::ShelfDrag) -> bool {
+    with_app_value("estantería de la isla", |app| {
+        let gfx = app.gfx.clone();
+        match &mut app.menubar {
+            Some(primary) => Ok(primary
+                .with_bar(&gfx, window, |bar| bar.shelf_drag(&gfx, event))?
+                .unwrap_or(false)),
+            None => Ok(false),
+        }
     })
 }
 
@@ -662,7 +732,7 @@ pub fn folder_stack_tick() {
             return Ok(None);
         }
         if let Some(view) = &app.folder_stack
-            && let Some(path) = view.drag_started()?
+            && let Some(path) = view.drag_started_from_tick()?
         {
             app.close_folder_stack();
             return Ok(Some(Outside::DragFile(path)));
@@ -678,8 +748,10 @@ pub fn folder_stack_press() {
     });
 }
 
-pub fn folder_stack_moved() {
-    with_app_then("arrastrar desde carpeta", App::folder_stack_moved);
+pub fn folder_stack_moved(button_down: bool) {
+    with_app_then("arrastrar desde carpeta", |app| {
+        app.folder_stack_moved(button_down)
+    });
 }
 
 pub fn folder_stack_release() {
@@ -752,9 +824,13 @@ pub fn menu_bar_finish_panel_close(completed_epoch: Option<usize>) {
 }
 
 pub fn menu_bar_pointer_moved(x: f32, y: f32) {
-    with_app("barra superior", |app| match &mut app.menubar {
-        Some(bar) => bar.pointer_moved(&app.gfx, x, y),
-        None => Ok(()),
+    with_app("barra superior", |app| {
+        let Some(bar) = &mut app.menubar else {
+            return Ok(());
+        };
+        let window = bar.window().0 as isize;
+        bar.pointer_moved(&app.gfx, x, y)?;
+        share_tray_order(app, window)
     });
 }
 
@@ -1070,7 +1146,6 @@ pub(super) unsafe extern "system" fn wndproc(
             });
         }
         WM_WTSSESSION_CHANGE if w.0 == WTS_SESSION_UNLOCK as usize => {
-            BACKDROP_HOST_REBUILD.store(true, Ordering::Relaxed);
             with_app("desbloqueo", |app| {
                 app.companion_locked(false);
                 app.weather_locked(false);
@@ -1078,8 +1153,7 @@ pub(super) unsafe extern "system" fn wndproc(
                 app.arm_welcome();
                 Ok(())
             });
-            // SAFETY: `hwnd` is this live window on its owning UI thread.
-            unsafe { SetTimer(Some(hwnd), REFRESH_TIMER, REFRESH_DELAY_MS, None) };
+            queue_backdrop_recovery(hwnd);
         }
         edge_watch::CHANGED => with_app("borde de pantalla", App::edge_changed),
         WM_TIMER if w.0 == EDGE_TIMER => with_app("mostrar al llegar al borde", App::edge_rested),
@@ -1100,6 +1174,13 @@ pub(super) unsafe extern "system" fn wndproc(
                 app.forget_hidden_start();
                 app.hide_if_unused()
             });
+        }
+        WM_TIMER if w.0 == STAND_IN_TIMER => {
+            // SAFETY: `hwnd` is this live window on its owning UI thread.
+            unsafe {
+                let _ = KillTimer(Some(hwnd), STAND_IN_TIMER);
+            }
+            with_app("genio", App::ready_stand_in);
         }
         WM_TIMER if w.0 == TRIM_TIMER => {
             // SAFETY: `hwnd` is this live window on its owning UI thread.
@@ -1204,6 +1285,12 @@ pub(super) unsafe extern "system" fn wndproc(
         }),
         APP_BADGES_CHANGED => with_app("insignias de Windows", App::app_badges_changed),
         NOTIFICATIONS_CHANGED => with_app("notificaciones de Windows", App::notifications_changed),
+        QUIET_CHANGED => with_app("no molestar", |app| {
+            if let Some(quiet) = &mut app.quiet {
+                quiet.update();
+            }
+            app.sync_quiet_bell()
+        }),
         crate::overlays::OVERLAYS_CHANGED => {
             with_app("insignias de apps", |app| {
                 app.sync_badge_visuals()?;

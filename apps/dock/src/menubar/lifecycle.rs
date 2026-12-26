@@ -174,6 +174,7 @@ impl MenuBar {
             },
             widgets,
             has_notifications: false,
+            notifications_silenced: false,
             clock_target: None,
             usage: usage_enabled.then(|| UsageMonitor::new(hwnd.0 as isize, USAGE_CHANGED)),
             usage_anchors: Vec::new(),
@@ -229,6 +230,15 @@ impl MenuBar {
             visual_height: 0,
             triggers_span: Span::default(),
             usage_span: Span::default(),
+            shelf_span: Span::default(),
+            shelf_press: None,
+            tray_order: Vec::new(),
+            tray_drag: None,
+            tray_moved: false,
+            shelf_accepts: false,
+            shelf_dropping: false,
+            // Every bar takes files, the copies on other displays too.
+            shelf_target: super::shelf_panel::register_drop_target(hwnd),
             merged_clip: None,
             previous_reveal: None,
             opening: None,
@@ -288,6 +298,8 @@ impl MenuBar {
         };
         // A copy draws once the primary bar gives it something to draw.
         if primary {
+            // The primary bar redraws itself and its copies on any change.
+            crate::shelf::set_listener(crate::shelf::Listener::MenuBar, hwnd.0 as isize);
             AUDIO_TICK_PENDING.store(false, Ordering::Relaxed);
             bar.update_status();
             bar.refresh(gfx)?;
@@ -563,6 +575,8 @@ impl MenuBar {
         // Its own popup, if open there, and its own pressed button.
         look.panel = self.panel;
         look.held = self.held;
+        // Files are dragged over one display's bar at a time.
+        look.shelf_dropping = self.shelf_dropping;
         look.picture = self.picture.as_ref().map(|(file, _)| file.clone());
         look.dim_app = active.is_some_and(|active| active != display);
         // Only the primary bar shows the notices.
@@ -915,6 +929,12 @@ impl Drop for MenuBar {
         }
         // Give the reserved strip back before the window goes away.
         self.appbar = None;
+        if self.shelf_target.take().is_some() {
+            super::shelf_panel::revoke_drop_target(self.hwnd);
+        }
+        if self.mirror.is_none() {
+            crate::shelf::set_listener(crate::shelf::Listener::MenuBar, 0);
+        }
         // SAFETY: Our own window, destroyed once.
         unsafe {
             let _ = DestroyWindow(self.hwnd);

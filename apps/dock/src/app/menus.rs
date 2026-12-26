@@ -689,13 +689,33 @@ impl App {
                     super::NOTIFICATIONS_CHANGED,
                 );
             }
+            if self.quiet.is_none() {
+                self.quiet = Some(muelle_shell::quiet::Watch::start(
+                    self.input.0 as isize,
+                    super::QUIET_CHANGED,
+                ));
+            }
             let _ = self.notifications_changed();
+            let _ = self.sync_quiet_bell();
         } else {
             self.notifications_watch = None;
+            self.quiet = None;
             if let Some(bar) = self.menubar.as_mut() {
                 let _ = bar.set_has_notifications(&self.gfx, false);
+                let _ = bar.set_notifications_silenced(&self.gfx, false);
             }
         }
+    }
+
+    pub(super) fn sync_quiet_bell(&mut self) -> Result<()> {
+        let silenced = self
+            .quiet
+            .as_ref()
+            .is_some_and(muelle_shell::quiet::Watch::is_silenced);
+        if let Some(bar) = self.menubar.as_mut() {
+            bar.set_notifications_silenced(&self.gfx, silenced)?;
+        }
+        Ok(())
     }
 
     /// Recomputes whether unread Windows toast notifications exist and updates
@@ -1054,6 +1074,19 @@ impl App {
         })))
     }
 
+    /// Reads the jump list of the app under the pointer ahead of its menu.
+    pub(super) fn aim_jump_list(&self) {
+        let app = self
+            .hovered
+            .and_then(|index| self.entries.get(index))
+            .filter(|entry| entry.role == Role::App && self.config.jump_lists)
+            .and_then(|entry| entry.id.as_deref());
+        match app {
+            Some(id) => self.jump_lists.prepare(id, || self.windows_of(id)),
+            None => self.jump_lists.forget_wanted(),
+        }
+    }
+
     /// The menu of a dock item, the app's prepared End Task and what its jump
     /// list entries open (see `CMD_JUMP`).
     pub(super) fn entry_menu(
@@ -1070,8 +1103,16 @@ impl App {
         let t = text();
         let mut items = Vec::new();
         let mut jump = Vec::new();
+        // An app that hid its window is still open, in the notification area. A
+        // mere process of it says nothing: it may be working in the background.
+        let hidden = if role == Role::App && self.windows_of_on(id, None).is_empty() {
+            tracker::hidden_main_windows(id)
+        } else {
+            Vec::new()
+        };
         let end_task = if role == Role::App && id != explorer_id() {
-            PreparedEndTask::capture(id, windows, &self.windows)
+            let open = if hidden.is_empty() { windows } else { &hidden };
+            PreparedEndTask::capture(id, open, &self.windows)
         } else {
             None
         };
@@ -1079,7 +1120,7 @@ impl App {
             Role::App => {
                 // The app's jump list first, as on the taskbar.
                 let groups = if self.config.jump_lists {
-                    jumplist::for_dock_item(id, windows)
+                    self.jump_lists.get(id, windows)
                 } else {
                     Vec::new()
                 };
@@ -1153,9 +1194,13 @@ impl App {
                     items.push(MenuItem::action(CMD_RUN_AS_ADMIN, t.run_as_admin));
                     items.push(MenuItem::action(CMD_REVEAL, t.show_in_explorer));
                 }
-                if !windows.is_empty() {
+                if !windows.is_empty() || !hidden.is_empty() {
                     items.push(MenuItem::Separator);
-                    items.push(MenuItem::action(CMD_QUIT_APP, t.quit_app));
+                    // Asked to close again, an app that hides its window
+                    // would only hide it: that one can just be ended.
+                    if !windows.is_empty() {
+                        items.push(MenuItem::action(CMD_QUIT_APP, t.quit_app));
+                    }
                     if id != explorer_id() {
                         items.push(MenuItem::Action {
                             command: CMD_END_TASK,

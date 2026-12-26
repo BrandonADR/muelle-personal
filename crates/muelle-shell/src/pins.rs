@@ -12,6 +12,7 @@ use windows::{
                 PKEY_AppUserModel_ID, PKEY_Link_Arguments, PKEY_Link_TargetParsingPath,
             },
             FileSystem::GetDriveTypeW,
+            Packaging::Appx::GetPackagesByPackageFamily,
         },
         System::{
             Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, IPersistFile, STGM_READ},
@@ -32,6 +33,7 @@ use windows::{
 };
 
 const TASKBAND: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband");
+pub const EXPLORER_APP_ID: &str = "Microsoft.Windows.Explorer";
 
 use crate::{
     tracker::{APPS_FOLDER, is_program, normalize_id},
@@ -326,6 +328,11 @@ pub fn app_exists(id: &str) -> bool {
             .is_some_and(|profile| app_exists(&profile.executable));
     }
     if id.starts_with("shell:AppsFolder\\") {
+        if package_family(id).is_some_and(package_installed) {
+            return true;
+        }
+        // Not a package, or none found: the shell decides, as before. It can
+        // take seconds at sign-in, while it builds its list of apps.
         // SAFETY: Only asks the shell whether it can resolve the item.
         return unsafe {
             SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(id), None)
@@ -340,6 +347,31 @@ pub fn app_exists(id: &str) -> bool {
     // SAFETY: Read-only query on a drive root.
     let fixed = unsafe { GetDriveTypeW(&HSTRING::from(root)) } == DRIVE_FIXED;
     !fixed || path.exists()
+}
+
+/// The package family of a Store app's `shell:AppsFolder\\Family!App`:
+/// `Name_PublisherId`, the publisher id being 13 base-32 characters. None for
+/// other apps listed there (desktop programs with an id of their own).
+fn package_family(id: &str) -> Option<&str> {
+    let (family, _) = id.strip_prefix(APPS_FOLDER)?.split_once('!')?;
+    let (name, publisher) = family.rsplit_once('_')?;
+    (!name.is_empty()
+        && publisher.len() == 13
+        && publisher.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+    .then_some(family)
+}
+
+/// Whether Windows has a package of `family` installed for this user: a
+/// lookup in its package list, microseconds, with no shell involved.
+fn package_installed(family: &str) -> bool {
+    let (mut count, mut length) = (0u32, 0u32);
+    // With packages the empty buffers are "too small" and the counts are set
+    // all the same; without, it succeeds with none: the count says which.
+    // SAFETY: Null buffers with zero lengths only ask for the counts.
+    let _ = unsafe {
+        GetPackagesByPackageFamily(&HSTRING::from(family), &mut count, None, &mut length, None)
+    };
+    count > 0
 }
 
 pub fn link_target(link: &Path) -> Option<String> {
@@ -539,6 +571,84 @@ pub fn shortcut_for_program(id: &str) -> Option<String> {
                 .is_some_and(|target| normalize_id(&target) == id)
         })
         .map(|link| link.to_string_lossy().into_owned())
+}
+
+/// The shortcut that asks `id`, open in the notification area, for its window
+/// back. A plain launch makes some apps start a second copy, such as WeChat,
+/// whose own shortcuts say with an argument where they are opened from.
+///
+/// The taskbar's shortcut goes first, then the Start menu's: only if all those
+/// of the program agree on the arguments, so none of them (a safe mode, an
+/// uninstaller) is opened by mistake.
+///
+/// Requires COM to be initialized on the calling thread.
+#[must_use]
+pub fn reopen_target(id: &str) -> Option<String> {
+    let shortcuts = |roots: [Option<PathBuf>; 2], depth: usize| {
+        let mut links = Vec::new();
+        for root in roots.into_iter().flatten() {
+            collect_links_in_dir(&root, depth, &mut Vec::new(), &mut links);
+        }
+        links
+            .into_iter()
+            .filter_map(|link| {
+                let (target, arguments) = read_link(&link)?;
+                (normalize_id(&target?) == id)
+                    .then(|| (link.to_string_lossy().into_owned(), arguments))
+            })
+            .collect::<Vec<_>>()
+    };
+    agreed_shortcut(shortcuts([taskbar_folder(), None], 0)).or_else(|| {
+        agreed_shortcut(shortcuts(
+            [user_start_menu_programs(), common_start_menu_programs()],
+            1,
+        ))
+    })
+}
+
+fn agreed_shortcut(shortcuts: Vec<(String, String)>) -> Option<String> {
+    let (_, arguments) = shortcuts.first()?;
+    if arguments.is_empty() || shortcuts.iter().any(|(_, other)| other != arguments) {
+        return None;
+    }
+    shortcuts.into_iter().next().map(|(link, _)| link)
+}
+
+fn user_start_menu_programs() -> Option<PathBuf> {
+    Some(PathBuf::from(env::var_os("APPDATA")?).join("Microsoft\\Windows\\Start Menu\\Programs"))
+}
+
+fn common_start_menu_programs() -> Option<PathBuf> {
+    Some(
+        PathBuf::from(env::var_os("PROGRAMDATA")?).join("Microsoft\\Windows\\Start Menu\\Programs"),
+    )
+}
+
+fn collect_links_in_dir(
+    dir: &Path,
+    depth: usize,
+    dirs: &mut Vec<PathBuf>,
+    links: &mut Vec<PathBuf>,
+) {
+    dirs.push(dir.to_path_buf());
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut subdirs = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if depth > 0 {
+                subdirs.push(path);
+            }
+        } else if crate::tracker::is_shortcut(&path.to_string_lossy()) {
+            links.push(path);
+        }
+    }
+    subdirs.sort();
+    for subdir in subdirs {
+        collect_links_in_dir(&subdir, depth - 1, dirs, links);
+    }
 }
 
 /// The shortcut Muelle keeps for the program `id` (see [`keep_shortcut`]),

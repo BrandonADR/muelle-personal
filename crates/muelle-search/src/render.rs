@@ -560,6 +560,11 @@ impl Renderer {
         self.icons.insert(key, icon);
     }
 
+    /// Drops the icons `stays` does not answer for.
+    pub fn retain_icons(&mut self, stays: impl Fn(&str) -> bool) {
+        self.icons.retain(|key, _| stays(key));
+    }
+
     pub fn clear_icons(&mut self) {
         self.icons.clear();
         self.bitmaps.clear();

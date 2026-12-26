@@ -1,7 +1,7 @@
 //! DPI/theme-aware icon and label cache; bounded shell asset delivery.
 
 use anyhow::Result;
-use muelle_config::IconPlate;
+use muelle_config::{ExplorerIcon, IconPlate, StartIcon};
 use muelle_core::frame::DockEdge;
 use muelle_shell::{icons::IconImage, recycle_bin, tracker};
 
@@ -11,6 +11,10 @@ use super::{
     App, Asset, GROUP_LABEL_CHARS, Role, START_ID, WINDOW_TITLE_CHARS, preferences::explorer_id,
     shorten, window_of,
 };
+
+/// The Windows logo with no tile under it, as a fraction of the tile's side:
+/// about as large as the art on the tiles beside it.
+const LOGO_ALONE: f32 = 0.76;
 
 impl App {
     /// `wanted` is the pixel side icons are drawn at: their magnified size.
@@ -22,6 +26,18 @@ impl App {
         edge: DockEdge,
     ) {
         let light = look.light;
+        // Loaded again, with the other picture, only when the choice changes.
+        let finder = (self.config.explorer_icon == ExplorerIcon::Finder)
+            .then(crate::assets::finder_icon)
+            .flatten();
+        self.icons.replace_icon(&explorer_id(), finder);
+        if self
+            .stage
+            .as_ref()
+            .is_some_and(|stage| stage.key.start_icon != self.config.start_icon)
+        {
+            self.assets.remove(START_ID);
+        }
         let tiles = self.icon_tiles();
         // Names kept while their icons are drawn again on other tiles.
         let mut kept = std::collections::HashMap::new();
@@ -157,13 +173,24 @@ impl App {
                 continue;
             }
             if id == START_ID {
-                // While every icon is on a tile, Start's tile is the same size.
-                let inset = if self.config.icon_tiles {
-                    crate::tiles::INSET
+                // While every icon is on a tile, Start's tile matches their
+                // margin and inner glyph proportion.
+                let (inset, logo_fraction) = if self.config.icon_tiles {
+                    let inset = crate::tiles::inset_for(self.config.icon_tile_scale);
+                    let tile_ratio = (1.0 - 2.0 * inset) / (1.0 - 2.0 * crate::tiles::INSET);
+                    let art_factor = crate::tiles::inner_art_factor(self.config.icon_tile_scale);
+                    (inset, 0.44 * tile_ratio * art_factor)
                 } else {
-                    0.08
+                    (0.08, 0.44)
                 };
-                let icon = self.gfx.start_brush(wanted, inset).ok();
+                let icon = match self.config.start_icon {
+                    StartIcon::Tile => self.gfx.start_brush(wanted, inset, logo_fraction),
+                    // With no tile, the logo spans most of the tile's place.
+                    StartIcon::Logo => self
+                        .gfx
+                        .start_logo_brush(wanted, (1.0 - 2.0 * inset) * LOGO_ALONE),
+                }
+                .ok();
                 let (label, label_text) = kept.remove(id).unwrap_or_else(|| {
                     let label_text = text().start.to_owned();
                     (
@@ -233,6 +260,7 @@ impl App {
         self.config.icon_tiles.then(|| {
             (
                 crate::tiles::Style::of(&self.config),
+                self.config.icon_tile_scale,
                 self.config.icon_tile_colors.clone(),
             )
         })
@@ -278,13 +306,13 @@ fn retiled(
     after: Option<&super::IconTiles>,
 ) -> Option<std::collections::BTreeSet<String>> {
     let (before, after) = (before?, after?);
-    // Another style changes every tile.
-    if before.0 != after.0 {
+    // Another style or scale changes every tile.
+    if before.0 != after.0 || before.1 != after.1 {
         return None;
     }
     let lower = |tiles: &super::IconTiles| -> std::collections::BTreeMap<String, String> {
         tiles
-            .1
+            .2
             .iter()
             .map(|(id, tile)| (id.to_lowercase(), tile.clone()))
             .collect()
@@ -319,7 +347,14 @@ fn tiled_icon(
     };
     let glyph = crate::tiles::Glyph::measure(image)?;
     let style = crate::tiles::Style::of(config);
-    Some(crate::tiles::compose(image, &glyph, side, chosen, style))
+    Some(crate::tiles::compose_scaled(
+        image,
+        &glyph,
+        side,
+        chosen,
+        style,
+        config.icon_tile_scale,
+    ))
 }
 
 #[cfg(test)]
@@ -333,7 +368,11 @@ mod tests {
                 .iter()
                 .map(|(id, tile)| ((*id).to_owned(), (*tile).to_owned()))
                 .collect();
-            (crate::tiles::Style::Light, colors)
+            (
+                crate::tiles::Style::Light,
+                muelle_config::DEFAULT_ICON_TILE_SCALE,
+                colors,
+            )
         };
         let before = tiles(&[("A.exe", "#ff0000"), ("b.exe", "none")]);
         let after = tiles(&[("a.exe", "#ff0000"), ("c.exe", "#00ff00")]);

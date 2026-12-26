@@ -44,6 +44,9 @@ export type DockHidingMode = "visible" | "automatic" | "intelligent";
 export type IconTileStyle = "light" | "dark" | "tinted";
 /** Icons as they are, or on tiles (`iconTiles`), on the Dock and Launchpad. */
 export type IconStyle = "original" | IconTileStyle;
+export type ExplorerIcon = "native" | "finder";
+export type StartIcon = "tile" | "logo";
+export type WeatherStyle = "sky" | "glass";
 /** `auto` follows Windows' light or dark mode. */
 export type Appearance =
   | "auto"
@@ -155,11 +158,15 @@ export interface Config {
   /** Every app, folder and the Trash on the same rounded tile (#195). */
   iconTiles?: boolean;
   iconTileStyle?: IconTileStyle;
+  explorerIcon?: ExplorerIcon;
+  startIcon?: StartIcon;
   /** `#rrggbb` for tinted tiles; empty follows Windows' accent. */
   iconTint?: string;
   /** Tiles chosen by hand from an icon's menu: `#rrggbb`, or `none` to keep
    * that icon as it is. Keyed by the Dock item's id. */
   iconTileColors?: Record<string, string>;
+  /** Percentage scale (75-125) applied to squircle tile margin & inner art. */
+  iconTileScale?: number;
   dockAutoHideSpeed: DockAutoHideSpeed;
   showStart: boolean;
   /** A tap of the Windows key opens Start on the display with the pointer. */
@@ -196,6 +203,8 @@ export interface Config {
   weather?: boolean;
   /** A shorter weather card: the degrees and the sky only (issue #198). */
   weatherCompact?: boolean;
+  /** What the weather card is drawn on: blue sky or Dock glass (issue #201). */
+  weatherStyle?: WeatherStyle;
   /** The time and date in the Dock, beside the weather (issue #159). */
   dockClock?: boolean;
   /** The cards' order, as dragged in the Dock. */
@@ -243,8 +252,14 @@ export interface Config {
   /** The notch grows as one piece with its panel; off by default. */
   menuBarIslandMerged?: boolean;
   menuBarIslandCoverTint?: boolean;
+  /** Media and AI usage popups use the island's deep dark theme. */
+  menuBarIslandDarkPopups?: boolean;
   /** Claude Code notices in the bar; off by default, installs its hooks. */
   menuBarIslandAiNotices?: boolean;
+  /** Files dropped on the menu bar are kept on the shelf. */
+  menuBarShelf?: boolean;
+  /** Saved tray icon order in the menu bar. */
+  menuBarTrayOrder?: string[];
   showIndicators: boolean;
   showRecents: boolean;
   /** A divider between pinned apps and running apps that are not pinned. */
@@ -298,6 +313,7 @@ export interface Config {
 export type MacCursorStyle = "classic" | "light" | "accent";
 
 export const ICON_SIZE = { min: 24, max: 96 } as const;
+export const ICON_TILE_SCALE = { min: 75, max: 125, default: 100 } as const;
 export const DOCK_EDGE_GAP = { min: 0, max: 32 } as const;
 export const DOCK_WINDOW_GAP = { min: 0, max: 32 } as const;
 export const DOCK_BLUR = { min: 0, max: 100 } as const;

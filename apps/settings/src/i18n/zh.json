@@ -483,5 +483,21 @@
     "macCursorSize":  "Pointer size",
     "macCursorSizeHint":  "Adjust the on-screen size of the macOS pointer.",
     "macCursorShadow":  "Pointer shadow",
-    "macCursorShadowHint":  "Adds a soft drop shadow beneath the pointer for better contrast."
+    "macCursorShadowHint":  "Adds a soft drop shadow beneath the pointer for better contrast.",
+    "iconTileScale":  "背景大小",
+    "iconTileScaleHint":  "在不改变程序坞高度的情况下，调整圆角背景的边距与内部图标大小。",
+    "iconTileScaleReset":  "重置",
+    "explorerIcon":  "文件资源管理器图标",
+    "explorerIconNative":  "Windows",
+    "explorerIconFinder":  "macOS 访达",
+    "startIcon":  "开始图标",
+    "startIconTile":  "蓝色底板",
+    "startIconLogo":  "仅徽标",
+    "menuBarIslandDarkPopups":  "与灵动岛一致的深色弹窗",
+    "menuBarIslandDarkPopupsHint":  "媒体与 AI 用量弹窗使用与灵动岛相同的深色样式。",
+    "menuBarShelf":  "文件架",
+    "menuBarShelfHint":  "将文件拖放到岛上以保存副本，之后可将其拖入任何应用。每个文件最多 512 MB，总计最多 2 GB；退出 Muelle 时清空。",
+    "weatherStyle":  "样式",
+    "weatherStyleSky":  "天空",
+    "weatherStyleGlass":  "玻璃"
 }

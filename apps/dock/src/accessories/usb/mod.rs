@@ -24,7 +24,7 @@ use windows::{
     Devices::HumanInterfaceDevice::HidDevice,
     Win32::{
         Foundation::{HANDLE, WAIT_OBJECT_0},
-        System::{JobObjects::AssignProcessToJobObject, Threading::WaitForSingleObject},
+        System::Threading::WaitForSingleObject,
     },
 };
 
@@ -60,6 +60,17 @@ pub fn query_main() -> Result<()> {
 pub fn selector() -> Result<String> {
     let mut selectors = Vec::new();
     for profile in protocol::PROFILES {
+        if profile.model == Model::Razer {
+            // Razer exposes its 90-byte feature report on one collection per
+            // dongle (often Generic Desktop Mouse 01:02 or a vendor page).
+            // Discovery stays strictly pinned to exact VID/PID; descriptor
+            // length 91 is validated on metadata-only handles before any I/O.
+            selectors.push(format!(
+                "System.Devices.InterfaceClassGuid:=\"{{4d1e55b2-f16f-11cf-88cb-001111000030}}\" AND System.DeviceInterface.Hid.VendorId:={} AND System.DeviceInterface.Hid.ProductId:={}",
+                profile.vendor, profile.product
+            ));
+            continue;
+        }
         if profile.page == 0 {
             // Only the two exact HyperX revisions whose usage is not fixed in
             // their protocol notes. No global HID enumeration or vendor-wide IO.
@@ -104,12 +115,7 @@ fn probe(paths: &[String]) -> Result<Vec<Reading>> {
         .stderr(Stdio::null())
         .spawn()?;
     // The non-inherited job also cleans up if the watcher process crashes.
-    unsafe {
-        if let Err(error) = AssignProcessToJobObject(job.0, HANDLE(child.as_raw_handle())) {
-            let _ = child.kill();
-            return Err(error.into());
-        }
-    }
+    job.assign(&mut child)?;
     query_child(&mut child, paths, 4000)
 }
 
@@ -154,7 +160,10 @@ fn decode_response(output: &[u8], paths: &[String]) -> Result<Vec<Reading>> {
                 && r.percent.is_none_or(|n| n <= 100)
                 && match profile.model {
                     Model::Logitech => (1..=profile.slots).contains(&r.slot),
-                    Model::Compx => r.slot == 1 && r.kind == Kind::Mouse,
+                    Model::Compx | Model::Razer => r.slot == 1 && r.kind == Kind::Mouse,
+                    Model::Yichip => {
+                        r.slot == 1 && matches!(r.kind, Kind::Keyboard | Kind::Mouse)
+                    }
                     _ => r.slot == 0 && r.kind == Kind::Headset,
                 }),
         "invalid USB response"
@@ -195,12 +204,15 @@ pub struct Sources {
 }
 impl Sources {
     pub fn add(&mut self, path: String, id: String) {
+        let Some(profile) = protocol::profile_path(&path) else {
+            return;
+        };
         let Some(key) = protocol::receiver_key(&path) else {
             return;
         };
         let path = path.to_ascii_lowercase();
         if let Some(entry) = self.entries.get_mut(&key) {
-            if entry.paths.contains(&path) || entry.paths.len() >= 2 {
+            if entry.paths.contains(&path) || entry.paths.len() >= profile.max_collections() {
                 return;
             }
             self.generation = self.generation.wrapping_add(1);
@@ -221,7 +233,7 @@ impl Sources {
                 id,
                 paths: BTreeSet::from([path]),
                 generation: self.generation,
-                next: Instant::now(),
+                next: Instant::now() + profile.settle(),
                 failures: 0,
                 devices: Vec::new(),
             },
@@ -367,8 +379,7 @@ impl Sources {
                     diagnostic = Some("USB accessory query recovered".into());
                 }
                 entry.failures = 0;
-                let compx = protocol::profile_path(&response.path)
-                    .is_some_and(|profile| profile.model == Model::Compx);
+                let model = protocol::profile_path(&response.path).map(|profile| profile.model);
                 entry.devices = readings
                     .into_iter()
                     .map(|reading| Held {
@@ -380,12 +391,13 @@ impl Sources {
                             } else {
                                 format!("{}/{}", entry.id, reading.slot)
                             },
-                            name: if compx {
-                                "Compx 2.4 GHz mouse".into()
-                            } else if reading.kind == Kind::Mouse {
-                                "Logitech HID++".into()
-                            } else {
-                                "Wireless headset".into()
+                            name: match (model, reading.kind) {
+                                (Some(Model::Compx), _) => "Compx 2.4 GHz mouse".into(),
+                                (Some(Model::Razer), _) => "Razer wireless mouse".into(),
+                                (Some(Model::Yichip), Kind::Keyboard) => "2.4 GHz keyboard".into(),
+                                (Some(Model::Yichip), _) => "2.4 GHz mouse".into(),
+                                (_, Kind::Mouse | Kind::Keyboard) => "Logitech HID++".into(),
+                                (_, Kind::Headset) => "Wireless headset".into(),
                             },
                             kind: reading.kind,
                             percent: reading.percent,
@@ -516,6 +528,22 @@ mod tests {
         assert!(sources.complete(done(Ok(vec![reading]))).is_some());
         assert!(sources.complete(done(Ok(Vec::new()))).is_none());
         assert_eq!(sources.devices().count(), 0);
+    }
+
+    #[test]
+    fn blackshark_dongle_settles_before_its_first_query() {
+        let path = r"\\?\hid#vid_1532&pid_0577&mi_05&col03#7&1&0&0002#{hid}";
+        let other = r"\\?\hid#vid_1532&pid_0577&mi_03#7&1&0&0000#{hid}";
+        let mut sources = Sources::default();
+        sources.add(other.into(), "audio".into());
+        assert!(sources.entries.is_empty(), "only interface 5 is asked");
+        let start = Instant::now();
+        sources.add(path.into(), "headset".into());
+        assert!(
+            sources
+                .deadline()
+                .is_some_and(|next| next >= start + Duration::from_secs(10))
+        );
     }
 
     #[test]
@@ -744,9 +772,7 @@ mod tests {
             .stderr(Stdio::null())
             .spawn()?;
         let handle = HANDLE(child.as_raw_handle());
-        unsafe {
-            AssignProcessToJobObject(job.0, handle)?;
-        }
+        job.assign(&mut child)?;
         let start = Instant::now();
         assert!(query_child(&mut child, &["fixture".into()], 100).is_err());
         drop(job);
@@ -776,5 +802,119 @@ mod tests {
         assert_eq!(retry_delay(0), Duration::from_secs(60));
         assert!(retry_delay(1) >= Duration::from_secs(60));
         assert_eq!(retry_delay(255), Duration::from_secs(900));
+    }
+
+    #[test]
+    fn razer_yichip_and_g535_ipc_validation_and_collection_grouping() -> Result<()> {
+        let encode =
+            |result: std::result::Result<Vec<Reading>, String>| serde_json::to_vec(&result);
+
+        // Razer groups multiple HID interfaces into one receiver entry and accepts slot 1 mouse.
+        let razer_mi0 = r"\\?\hid#vid_1532&pid_00c5&mi_00#7&1111&0&0000#{hid-guid}";
+        let razer_mi1 = r"\\?\hid#vid_1532&pid_00c5&mi_01#7&2222&0&0000#{hid-guid}";
+        let mut sources = Sources::default();
+        sources.add(razer_mi0.into(), "razer".into());
+        sources.add(razer_mi1.into(), "razer".into());
+        assert_eq!(sources.entries.len(), 1);
+        let razer_entry = sources.entries.values().next().context("missing razer")?;
+        assert_eq!(razer_entry.paths.len(), 2);
+        let razer_reading = Reading {
+            slot: 1,
+            kind: Kind::Mouse,
+            percent: Some(82),
+        };
+        assert_eq!(
+            decode_response(
+                &encode(Ok(vec![razer_reading.clone()]))?,
+                &[razer_mi0.into()]
+            )?,
+            vec![razer_reading]
+        );
+
+        // Issue #263: the DeathAdder V3 HyperSpeed exposes 12 collections and
+        // Windows announces its only 91-byte feature collection (MI_00) last.
+        let arrival = [
+            "mi_01&col06",
+            "mi_01&col07",
+            "mi_01&col08",
+            "mi_00&col03&col02",
+            "mi_01&col01",
+            "mi_01&col02",
+            "mi_01&col03",
+            "mi_01&col04",
+            "mi_00&col03&col01",
+            "mi_01&col05",
+            "mi_02",
+            "mi_00",
+        ]
+        .map(|collection| {
+            format!(
+                r"\\?\hid#vid_1532&pid_00c5&{collection}#8&36787dc&0&0000#{{4d1e55b2-f16f-11cf-88cb-001111000030}}"
+            )
+        });
+        let mut sources = Sources::default();
+        for path in &arrival {
+            sources.add(path.clone(), "razer".into());
+        }
+        let razer_entry = sources.entries.values().next().context("missing razer")?;
+        assert_eq!(razer_entry.paths.len(), arrival.len());
+        assert!(razer_entry.paths.contains(&arrival[11]));
+        // A full entry still fits the query process's 4 KiB request.
+        let longest = arrival
+            .iter()
+            .max_by_key(|path| path.len())
+            .context("no path")?;
+        let most = protocol::PROFILES
+            .iter()
+            .map(|profile| profile.max_collections())
+            .max()
+            .context("no profile")?;
+        let full = vec![longest.clone(); most];
+        assert!(serde_json::to_vec(&Request { paths: full })?.len() <= 4096);
+
+        // Yichip accepts slot 1 keyboard or mouse.
+        let yichip_path = r"\\?\hid#vid_3151&pid_5026&mi_01&col02#7&3333&0&0001#{hid-guid}";
+        let yichip_reading = Reading {
+            slot: 1,
+            kind: Kind::Keyboard,
+            percent: Some(73),
+        };
+        assert_eq!(
+            decode_response(
+                &encode(Ok(vec![yichip_reading.clone()]))?,
+                &[yichip_path.into()]
+            )?,
+            vec![yichip_reading]
+        );
+
+        // G535 accepts slot 0 headset.
+        let g535_path = r"\\?\hid#vid_046d&pid_0ac4&mi_03#7&4444&0&0000#{hid-guid}";
+        let g535_reading = Reading {
+            slot: 0,
+            kind: Kind::Headset,
+            percent: Some(50),
+        };
+        assert_eq!(
+            decode_response(
+                &encode(Ok(vec![g535_reading.clone()]))?,
+                &[g535_path.into()]
+            )?,
+            vec![g535_reading]
+        );
+        assert!(
+            decode_response(
+                &encode(Ok(vec![Reading {
+                    slot: 1,
+                    kind: Kind::Headset,
+                    percent: Some(50),
+                }]))?,
+                &[g535_path.into()]
+            )
+            .is_err()
+        );
+
+        let query = selector()?;
+        assert!(query.contains("VendorId:=5426") && query.contains("ProductId:=197"));
+        Ok(())
     }
 }

@@ -70,11 +70,19 @@ pub struct Config {
     pub icon_tiles: bool,
     /// What those tiles are made of.
     pub icon_tile_style: IconTileStyle,
+    /// File Explorer's picture on the Dock.
+    pub explorer_icon: ExplorerIcon,
+    /// The Start button's picture on the Dock.
+    pub start_icon: StartIcon,
     /// The color of tinted tiles as `#rrggbb`; empty takes Windows' accent.
     pub icon_tint: String,
     /// Tiles the user chose from an app's menu, by Dock id: `"#rrggbb"`, or
     /// `"none"` for the app's own icon. See `Config::icon_plate`.
     pub icon_tile_colors: std::collections::BTreeMap<String, String>,
+    /// Percentage scale applied to the rounded tile margin and inner artwork
+    /// inside each fixed Dock slot when squircle tiles are enabled. Saved
+    /// independently so switching to Original does not discard the preference.
+    pub icon_tile_scale: u32,
     pub magnification: bool,
     /// Side of the icon under the cursor, in logical pixels.
     pub magnified_size: u32,
@@ -220,9 +228,16 @@ pub struct Config {
     /// The grown notch takes the colour of what is playing, as a solid shape,
     /// instead of the theme's material.
     pub menu_bar_island_cover_tint: bool,
+    /// Media and AI usage popups use the same deep dark surface and light ink
+    /// as the island itself, regardless of the active Muelle theme.
+    pub menu_bar_island_dark_popups: bool,
     /// Claude Code notices (finished, permission request) in the menu bar;
     /// installs hooks in Claude Code's settings.
     pub menu_bar_island_ai_notices: bool,
+    /// The island's shelf: files dropped on the island are copied there, to
+    /// be dragged into another app later. Emptied when the dock quits. Off by
+    /// default: it shows nothing until it is enabled and a file is dropped.
+    pub menu_bar_shelf: bool,
     /// Opt-in peripheral monitoring. Off means no accessory reader or queries.
     pub accessory_battery: bool,
     /// Weather card; enabled by default.
@@ -231,12 +246,19 @@ pub struct Config {
     /// without the place and the conditions (issue #198). A side Dock always
     /// draws it compact.
     pub weather_compact: bool,
+    /// What the weather card is drawn on (issue #201): its blue sky, or the
+    /// Dock's own glass, as the clock card.
+    pub weather_style: WeatherStyle,
     /// The time and date in the Dock, beside the weather (issue #159). Off
     /// by default: the menu bar already shows them.
     pub dock_clock: bool,
     /// The order of the cards at the Dock's end, as dragged there. See
     /// `Config::dock_widgets`.
     pub dock_widget_order: Vec<DockWidget>,
+    /// The menu bar's tray icons as dragged there, by their Windows id. Text,
+    /// because they are 64-bit numbers that JavaScript would round. Empty:
+    /// Windows' own order. See `Config::tray_order`.
+    pub menu_bar_tray_order: Vec<String>,
     /// Display preference only: provider data and caches always remain Celsius.
     pub weather_temperature_unit: WeatherTemperatureUnit,
     /// A coarse Windows fix obtained by Settings with foreground consent.
@@ -507,6 +529,30 @@ pub enum WindowPreviews {
     Always,
 }
 
+/// The picture of File Explorer on the Dock.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExplorerIcon {
+    /// macOS's Finder, which has the same role.
+    Finder,
+    /// The icon Windows gives it.
+    #[default]
+    #[serde(other)]
+    Native,
+}
+
+/// The picture of the Start button on the Dock.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StartIcon {
+    /// The white Windows logo on a blue tile.
+    Tile,
+    /// The Windows logo alone, in light greys, with no tile under it.
+    #[default]
+    #[serde(other)]
+    Logo,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DockDensity {
@@ -685,6 +731,10 @@ pub enum Appearance {
 }
 
 pub const ICON_SIZE_RANGE: (u32, u32) = (24, 96);
+/// Percentage scale applied to the rounded tile margin and inner artwork inside
+/// each fixed Dock slot when enclosed squircle tiles are active.
+pub const ICON_TILE_SCALE_RANGE: (u32, u32) = (75, 125);
+pub const DEFAULT_ICON_TILE_SCALE: u32 = 100;
 pub const DOCK_EDGE_GAP_RANGE: (u32, u32) = (0, 32);
 pub const DOCK_WINDOW_GAP_RANGE: (u32, u32) = (0, 32);
 pub const DOCK_BLUR_RANGE: (u8, u8) = (0, 100);
@@ -696,6 +746,18 @@ pub enum WeatherLocationMode {
     #[default]
     Auto,
     City,
+}
+
+/// What the weather card is drawn on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WeatherStyle {
+    /// The Dock's own glass under a quiet tint, with its ink, as the clock.
+    Glass,
+    /// A blue sky, deeper at night.
+    #[default]
+    #[serde(other)]
+    Sky,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -874,10 +936,32 @@ impl Config {
         self.auto_hide || self.smart_hide
     }
 
+    /// Whether anything takes files for the shelf.
+    #[must_use]
+    pub fn shelf(&self) -> bool {
+        self.menu_bar && self.menu_bar_shelf
+    }
+
+    /// `menu_bar_tray_order` as numbers, without what is not one or is repeated.
+    pub fn tray_order(&self) -> Vec<u64> {
+        let mut order = Vec::new();
+        for id in self.menu_bar_tray_order.iter().flat_map(|id| id.parse()) {
+            if !order.contains(&id) {
+                order.push(id);
+            }
+        }
+        order
+    }
+
     /// Brings out-of-range values (a hand-edited file) back into range.
     #[must_use]
     pub fn sanitized(mut self) -> Self {
+        let order = self.tray_order();
+        self.menu_bar_tray_order = order.iter().map(u64::to_string).collect();
         self.icon_size = self.icon_size.clamp(ICON_SIZE_RANGE.0, ICON_SIZE_RANGE.1);
+        self.icon_tile_scale = self
+            .icon_tile_scale
+            .clamp(ICON_TILE_SCALE_RANGE.0, ICON_TILE_SCALE_RANGE.1);
         self.dock_edge_gap = self
             .dock_edge_gap
             .clamp(DOCK_EDGE_GAP_RANGE.0, DOCK_EDGE_GAP_RANGE.1);
@@ -925,25 +1009,30 @@ impl Config {
             .map(|(id, value)| (id, value.to_ascii_lowercase()))
             .take(MAX_ICON_TILE_COLORS)
             .collect();
-        self.shortcuts_folder = self
-            .shortcuts_folder
-            .map(|folder| folder.trim().to_owned())
-            .filter(|folder| !folder.is_empty());
+        // First, where it was, and as the menu it opened (issue #348).
+        if let Some(path) = self.shortcuts_folder.take()
+            && self
+                .pinned_folders
+                .iter()
+                .all(|folder| folder_key(&folder.path) != folder_key(&path))
+        {
+            let folder = PinnedFolder {
+                path,
+                view: FolderView::List,
+                sort: FolderSort::Name,
+            };
+            self.pinned_folders.insert(0, folder);
+        }
         let mut seen_folders = std::collections::HashSet::new();
         self.pinned_folders = self
             .pinned_folders
             .into_iter()
             .filter_map(|mut folder| {
-                let trimmed = folder.path.trim().trim_end_matches(['\\', '/']);
-                let normalized = if trimmed.len() == 2 && trimmed.ends_with(':') {
-                    format!("{trimmed}\\")
-                } else {
-                    trimmed.to_owned()
-                };
+                let normalized = folder_path(&folder.path);
                 if normalized.is_empty() || normalized.chars().any(char::is_control) {
                     return None;
                 }
-                if !seen_folders.insert(normalized.to_lowercase()) {
+                if !seen_folders.insert(folder_key(&normalized)) {
                     return None;
                 }
                 folder.path = normalized;
@@ -990,14 +1079,56 @@ impl Config {
             .map_or(self.dock_position, |(_, pos)| *pos)
     }
 
+    /// Whether the enclosed-tile margin and inner artwork scale currently
+    /// applies: whenever squircle tiles are enabled, across all Dock densities.
+    #[must_use]
+    pub const fn icon_tile_scale_active(&self) -> bool {
+        self.icon_tiles
+    }
+
+    /// Resting Dock icon slot side in logical pixels. Controlled exclusively by
+    /// `icon_size`; `icon_tile_scale` adjusts the squircle tile and inner art
+    /// inside this slot without changing Dock height.
+    #[must_use]
+    pub fn effective_icon_size(&self) -> u32 {
+        self.icon_size.clamp(ICON_SIZE_RANGE.0, ICON_SIZE_RANGE.1)
+    }
+
     /// Scale of the icon under the cursor (1.0 = no magnification).
     #[must_use]
     pub fn max_scale(&self) -> f32 {
+        let icon = self.effective_icon_size();
         if self.magnification {
-            self.magnified_size as f32 / self.icon_size as f32
+            self.magnified_size.max(icon) as f32 / icon as f32
         } else {
             1.0
         }
+    }
+}
+
+fn is_unix_path(path: &str) -> bool {
+    cfg!(unix) && path.starts_with('/')
+}
+
+fn folder_path(path: &str) -> String {
+    if is_unix_path(path) {
+        let trimmed = path.trim_end_matches('/');
+        return if trimmed.is_empty() { "/" } else { trimmed }.to_owned();
+    }
+    let trimmed = path.trim().trim_end_matches(['\\', '/']);
+    if trimmed.len() == 2 && trimmed.ends_with(':') {
+        format!("{trimmed}\\")
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn folder_key(path: &str) -> String {
+    let path = folder_path(path);
+    if is_unix_path(&path) {
+        path
+    } else {
+        path.to_lowercase()
     }
 }
 
@@ -1014,8 +1145,11 @@ impl Default for Config {
             icon_size: 48,
             icon_tiles: false,
             icon_tile_style: IconTileStyle::Light,
+            explorer_icon: ExplorerIcon::Native,
+            start_icon: StartIcon::Logo,
             icon_tint: String::new(),
             icon_tile_colors: std::collections::BTreeMap::new(),
+            icon_tile_scale: DEFAULT_ICON_TILE_SCALE,
             dock_monitor: None,
             dock_all_displays: false,
             dock_apps: DockApps::All,
@@ -1072,7 +1206,9 @@ impl Default for Config {
             menu_bar_clock_size: 13,
             menu_bar_island_merged: false,
             menu_bar_island_cover_tint: false,
+            menu_bar_island_dark_popups: true,
             menu_bar_island_ai_notices: false,
+            menu_bar_shelf: false,
             menu_bar_clock_target: None,
             menu_bar_circle: true,
             menu_bar_circle_menu: true,
@@ -1081,8 +1217,10 @@ impl Default for Config {
             accessory_battery: false,
             weather: true,
             weather_compact: false,
+            weather_style: WeatherStyle::Sky,
             dock_clock: false,
             dock_widget_order: DockWidget::ALL.to_vec(),
+            menu_bar_tray_order: Vec::new(),
             weather_temperature_unit: WeatherTemperatureUnit::Celsius,
             weather_location: None,
             weather_auto_city: None,
@@ -1933,7 +2071,10 @@ mod tests {
         save(&path, &Config::default()).ok();
         fs::write(&path, r#"{"shortcutsFolder":"D:\\Racc"}"#).ok();
         let config = load(&path).ok().flatten().unwrap_or_default();
-        assert_eq!(config.shortcuts_folder.as_deref(), Some(r"D:\Racc"));
+        assert!(config.shortcuts_folder.is_none());
+        assert_eq!(config.pinned_folders.len(), 1);
+        assert_eq!(config.pinned_folders[0].path, r"D:\Racc");
+        assert_eq!(config.pinned_folders[0].view, FolderView::List);
     }
 
     #[test]

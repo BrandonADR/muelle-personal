@@ -144,6 +144,7 @@ impl App {
         self.track_leave()?;
         self.render()?;
         self.aim_preview();
+        self.aim_jump_list();
         Ok(())
     }
 
@@ -229,6 +230,7 @@ impl App {
         if !self.hovering || self.drag.is_some() || self.drag_over || self.menu_open {
             return Ok(());
         }
+        self.jump_lists.forget_wanted();
         self.hovering = false;
         self.cancel_preview_dwell();
         if self.preview.is_none() {

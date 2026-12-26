@@ -518,9 +518,49 @@ impl App {
         let Some(watch) = &self.app_badges else {
             return Ok(());
         };
-        self.badge_counts = watch.badges();
-        self.sync_badge_visuals()?;
-        self.render()
+        let risen = watch.take_risen();
+        if self.attention_enabled {
+            self.badge_counts = watch.badges();
+            self.sync_badge_visuals()?;
+            self.render()?;
+            self.announce_badges(&risen)?;
+        }
+        Ok(())
+    }
+
+    /// Bounces the icons whose badge rose and brings a hidden dock out for
+    /// them: many apps raise it without flashing their taskbar button. Toasts
+    /// alone do not, as Windows shows those itself (#322).
+    fn announce_badges(
+        &mut self,
+        risen: &std::collections::HashMap<String, muelle_shell::app_badges::Badge>,
+    ) -> Result<()> {
+        if risen.is_empty() {
+            return Ok(());
+        }
+        // The app in front needs no announcing, as with a taskbar flash.
+        let foreground = tracker::foreground_window();
+        let front = self
+            .windows
+            .iter()
+            .find(|window| window.hwnd == foreground && !window.minimized)
+            .map(|window| window.app_id.as_str());
+        let ids: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|entry| entry_badge(risen, entry).is_some())
+            .filter_map(|entry| entry.id.clone())
+            .filter(|id| Some(id.as_str()) != front)
+            .collect();
+        if ids.is_empty() {
+            return Ok(());
+        }
+        if animations_enabled() {
+            for id in ids {
+                self.start_bounce(id, Some(ATTENTION_HOPS * bounce::HOP_SECONDS));
+            }
+        }
+        self.peek_for_attention(ATTENTION_HOPS * bounce::HOP_SECONDS)
     }
 
     /// Starts or stops the break reminder's minute (see `break_tick`).
@@ -578,12 +618,14 @@ impl App {
         if self.bounces.contains_key(&id) {
             return;
         }
+        let launching = until.is_none();
         let until = until.or_else(|| {
             tracker::is_running(&id).then_some(RUNNING_LAUNCH_HOPS * bounce::HOP_SECONDS)
         });
         self.bounces.entry(id).or_insert(Bounce {
             start: Instant::now(),
             until,
+            launching,
         });
         self.last_frame = Instant::now();
     }

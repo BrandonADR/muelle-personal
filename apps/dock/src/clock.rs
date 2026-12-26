@@ -188,6 +188,7 @@ mod tests {
                     revision: 0,
                     language: muelle_config::Language::Es,
                     temperature_unit: Default::default(),
+                    style: muelle_config::WeatherStyle::Glass,
                 };
                 let face = Face::now(compact);
                 assert!(!face.time.is_empty() && !face.date.is_empty());

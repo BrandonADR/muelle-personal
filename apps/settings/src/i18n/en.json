@@ -483,5 +483,21 @@
     "macCursorSize":  "Pointer size",
     "macCursorSizeHint":  "Adjust the on-screen size of the macOS pointer.",
     "macCursorShadow":  "Pointer shadow",
-    "macCursorShadowHint":  "Adds a soft drop shadow beneath the pointer for better contrast."
+    "macCursorShadowHint":  "Adds a soft drop shadow beneath the pointer for better contrast.",
+    "iconTileScale":  "Tile size",
+    "iconTileScaleHint":  "Adjusts the rounded tile margin and inner icon size without changing the Dock height.",
+    "iconTileScaleReset":  "Reset",
+    "explorerIcon":  "File Explorer icon",
+    "explorerIconNative":  "Windows",
+    "explorerIconFinder":  "macOS Finder",
+    "startIcon":  "Start icon",
+    "startIconTile":  "Blue tile",
+    "startIconLogo":  "Logo only",
+    "menuBarIslandDarkPopups":  "Dark island popups",
+    "menuBarIslandDarkPopupsHint":  "Media and AI usage popups use the same dark style as the island.",
+    "menuBarShelf":  "Shelf",
+    "menuBarShelfHint":  "Drop files on the island to keep a copy, then drag them into any app. Up to 512 MB per file and 2 GB in all; it empties when Muelle quits.",
+    "weatherStyle":  "Style",
+    "weatherStyleSky":  "Sky",
+    "weatherStyleGlass":  "Glass"
 }
