@@ -16,6 +16,45 @@ copia la sección de la versión que se publica a la release de GitHub.
 
 - 
 
+## [0.1.43]
+
+### English
+
+- **Windows 11 Startup Stability**: Retires duplicate `Run` or legacy task
+  registrations alongside the SID logon task, keeps a responsive dock running
+  when Windows 11 triggers a duplicate startup launch instead of restarting it,
+  and preserves taskbar hiding across watchdog recovery handoffs so the classic
+  taskbar does not flash on boot.
+- **Windows Key & Start Menu in Games**: Runs the low-level keyboard hook on a
+  high-priority non-throttled thread with a zero-syscall fast path for normal
+  game keys, keeps the hook thread resident in RAM while idle, and intercepts
+  native Windows Start uncloaks (such as from elevated or anti-cheat games) to
+  dismiss native Start and open Muelle's Start Menu.
+- **Fullscreen Gaming Optimization**: Suspends the global mouse-shake hook
+  (`WH_MOUSE_LL`), stops screen-edge cursor polling, pauses menu bar clock and
+  seconds timers, releases live DWM window thumbnails, and pauses 1 Hz SQLite
+  notification and badge polling while Muelle is hidden behind a fullscreen
+  game.
+
+### Español
+
+- **Estabilidad de Arranque en Windows 11**: Elimina entradas `Run` o tareas
+  heredadas duplicadas cuando la tarea de inicio por SID ya está activa,
+  conserva la instancia en ejecución cuando Windows 11 lanza una segunda copia
+  al encender el equipo en vez de cerrarla y reabrirla, y mantiene oculta la
+  barra clásica durante cualquier relevo del guardián sin parpadeos.
+- **Tecla Windows y Menú Inicio en Juegos**: Ejecuta el hook de teclado en un
+  hilo de alta prioridad sin EcoQoS y sin llamadas al sistema para teclas de
+  juego (WASD), mantiene su pila en RAM durante el reposo e intercepta aperturas
+  del Menú Inicio clásico (por ejemplo, en juegos ejecutados como administrador
+  o con anti-cheat por UIPI) para cerrarlo al instante y abrir el menú de
+  Muelle.
+- **Optimización en Juegos a Pantalla Completa**: Suspende el hook global del
+  ratón (`WH_MOUSE_LL`), detiene el sondeo de bordes de pantalla, pausa los
+  temporizadores de reloj y segundos de la barra superior, libera las
+  miniaturas DWM en vivo y pausa sin consumo (0 Hz) las consultas SQLite de
+  notificaciones e insignias mientras hay un juego en pantalla completa.
+
 ## [0.1.42]
 
 ### English

@@ -193,9 +193,12 @@ fn run_dock(recovered: bool) -> Result<()> {
             startup.elapsed().as_millis()
         ));
     }
+    let restarting = recovery::is_restarting() || guard::is_recovery_signaled(std::process::id());
     muelle_shell::power_mode::restore_saver();
-    taskbar::give_back_on_exit();
-    muelle_shell::desktop_icons::finish();
+    if !restarting {
+        taskbar::give_back_on_exit();
+        muelle_shell::desktop_icons::finish();
+    }
     muelle_shell::log::flush();
     result
 }

@@ -131,11 +131,16 @@ impl Shared {
     }
 }
 
+enum WatchControl {
+    Pause(bool),
+    Stop,
+}
+
 /// Watches the badges and active toasts in the background; tells `window` with
 /// `message` whenever either changes.
 pub struct Watch {
     shared: Arc<Mutex<Shared>>,
-    stop: Option<mpsc::Sender<()>>,
+    control: Option<mpsc::Sender<WatchControl>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -146,7 +151,7 @@ impl Watch {
         let path = database_path()?;
         let shared = Arc::new(Mutex::new(Shared::default()));
         let written = Arc::clone(&shared);
-        let (stop, stopped) = mpsc::channel();
+        let (control, rx) = mpsc::channel();
         let (ready, opened) = mpsc::channel();
         let window = window.0 as isize;
         let thread = thread::Builder::new()
@@ -161,34 +166,43 @@ impl Watch {
                 let mut version = None;
                 // Whether a reading has succeeded: until then nothing is news.
                 let mut seeded = false;
+                let mut paused = false;
                 loop {
-                    let now = database.data_version();
-                    if now.is_some() && now != version {
-                        version = now;
-                        if let Some(badges) = database.badges() {
-                            let toasts = database.toasts().unwrap_or_default();
-                            let read = Snapshot { badges, toasts };
-                            let mut current =
-                                written.lock().unwrap_or_else(PoisonError::into_inner);
-                            if current.snapshot != read {
-                                current.update(read, !seeded);
-                                drop(current);
-                                // SAFETY: Posts a message with no data to the dock's window.
-                                unsafe {
-                                    let _ = PostMessageW(
-                                        Some(HWND(window as *mut _)),
-                                        message,
-                                        WPARAM(0),
-                                        LPARAM(0),
-                                    );
+                    if !paused {
+                        let now = database.data_version();
+                        if now.is_some() && now != version {
+                            version = now;
+                            if let Some(badges) = database.badges() {
+                                let toasts = database.toasts().unwrap_or_default();
+                                let read = Snapshot { badges, toasts };
+                                let mut current =
+                                    written.lock().unwrap_or_else(PoisonError::into_inner);
+                                if current.snapshot != read {
+                                    current.update(read, !seeded);
+                                    drop(current);
+                                    // SAFETY: Posts a message with no data to the dock's window.
+                                    unsafe {
+                                        let _ = PostMessageW(
+                                            Some(HWND(window as *mut _)),
+                                            message,
+                                            WPARAM(0),
+                                            LPARAM(0),
+                                        );
+                                    }
                                 }
+                                seeded = true;
                             }
-                            seeded = true;
                         }
                     }
-                    match stopped.recv_timeout(CHECK_EVERY) {
+                    let cmd = if paused {
+                        rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+                    } else {
+                        rx.recv_timeout(CHECK_EVERY)
+                    };
+                    match cmd {
+                        Ok(WatchControl::Pause(p)) => paused = p,
                         Err(RecvTimeoutError::Timeout) => {}
-                        _ => return,
+                        Ok(WatchControl::Stop) | Err(RecvTimeoutError::Disconnected) => return,
                     }
                 }
             })
@@ -196,13 +210,21 @@ impl Watch {
         if opened.recv().unwrap_or(false) {
             Some(Self {
                 shared,
-                stop: Some(stop),
+                control: Some(control),
                 thread: Some(thread),
             })
         } else {
             let _ = thread.join();
             crate::log::line("insignias de Windows: no se pudo leer su base de datos");
             None
+        }
+    }
+
+    /// Suspends or resumes 1 Hz SQLite badge polling while the dock is hidden
+    /// behind a full-screen game; resuming immediately rechecks `data_version`.
+    pub fn set_paused(&self, paused: bool) {
+        if let Some(control) = &self.control {
+            let _ = control.send(WatchControl::Pause(paused));
         }
     }
 
@@ -244,7 +266,9 @@ impl Watch {
 impl Drop for Watch {
     fn drop(&mut self) {
         // Ends the wait at once.
-        drop(self.stop.take());
+        if let Some(control) = self.control.take() {
+            let _ = control.send(WatchControl::Stop);
+        }
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }

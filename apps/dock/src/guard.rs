@@ -58,6 +58,14 @@ const HUNG_CLOSE_TIMEOUT_MS: u32 = 1_000;
 /// which a hang (itself a minute to detect) would always outlast.
 const REPLACE_AGAIN_AFTER: Duration = Duration::from_secs(10 * 60);
 const CLOSE_TIMEOUT_MS: u32 = 8_000;
+/// Timeout for each probe when a second `muelle.exe` checks whether the already
+/// running instance is healthy. Longer than `PING_TIMEOUT_MS` so a dock mid-call
+/// into Explorer at Windows 11 logon is never mistaken for hung and restarted.
+const SECOND_LAUNCH_PING_MS: u32 = 1_000;
+const SECOND_LAUNCH_HUNG_PROBES: u8 = 3;
+/// Maximum wait for a `--recovered` replacement to confirm its own guard before
+/// falling back to restoring the desktop taskbar ourselves.
+const HANDOFF_READY_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn recovery_event(pid: u32) -> HSTRING {
     HSTRING::from(format!("Local\\Muelle.Recover.{pid}"))
@@ -94,25 +102,71 @@ pub fn request_restart(pid: u32) -> Result<()> {
     Ok(())
 }
 
+/// Whether an external recovery request has already been signaled for `pid`.
+#[must_use]
+pub fn is_recovery_signaled(pid: u32) -> bool {
+    // SAFETY: Local per-session event lookup with synchronize-only access.
+    unsafe {
+        let Ok(event) = OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, &recovery_event(pid)) else {
+            return false;
+        };
+        let event = Owned::new(event);
+        WaitForSingleObject(*event, 0) == WAIT_OBJECT_0
+    }
+}
+
 pub fn recover_existing() -> Result<()> {
-    // A second launch may arrive before the first has created its HWND. Wait
-    // briefly in this disposable process, never in the running dock's UI.
-    for _ in 0..10 {
+    // A second launch at Windows 11 sign-in (Restartable Apps, duplicate Run
+    // entry, or Settings racing cold boot) can arrive while the first instance
+    // is still waiting on Explorer or already running healthy. Only replace an
+    // existing instance when its window actually stops answering health checks.
+    let mut hung_probes = 0u8;
+    for _ in 0..15 {
         // SAFETY: Read-only lookup; no messages or pointers cross process boundaries.
         if let Ok(window) = unsafe { FindWindowW(DOCK_WINDOW_CLASS, None) } {
             let mut pid = 0;
             unsafe {
                 GetWindowThreadProcessId(window, Some(&mut pid));
             }
-            request_restart(pid).context("no se pudo recuperar la instancia de Muelle")?;
-            muelle_shell::log::line(
-                "segunda apertura: se solicita recuperar la instancia existente",
-            );
-            return Ok(());
+            if pid == 0 {
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            }
+            match probe_with_timeout(pid, SECOND_LAUNCH_PING_MS) {
+                Probe::Answered => {
+                    if taskbar::needs_visibility_repair() {
+                        let _ = taskbar::take_over();
+                    }
+                    muelle_shell::log::line(
+                        "segunda apertura: la instancia existente responde correctamente; se mantiene activa",
+                    );
+                    muelle_shell::log::flush();
+                    return Ok(());
+                }
+                Probe::NoWindow => {
+                    hung_probes = 0;
+                }
+                Probe::Hung => {
+                    hung_probes = hung_probes.saturating_add(1);
+                    if hung_probes >= SECOND_LAUNCH_HUNG_PROBES {
+                        request_restart(pid)
+                            .context("no se pudo recuperar la instancia de Muelle")?;
+                        muelle_shell::log::line(
+                            "segunda apertura: la instancia existente no responde; se solicita recuperación",
+                        );
+                        muelle_shell::log::flush();
+                        return Ok(());
+                    }
+                }
+            }
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    anyhow::bail!("Muelle aún está iniciándose o cerrándose; vuelve a abrirlo en unos segundos")
+    muelle_shell::log::line(
+        "segunda apertura durante el inicio o cierre de Muelle; se conserva la instancia en curso",
+    );
+    muelle_shell::log::flush();
+    Ok(())
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -313,24 +367,64 @@ pub fn run(pid: u32, recovered: bool) -> Result<()> {
             false
         }
     };
-    restore_desktop();
     drop(recovery);
     drop(process);
     // Never race the previous instance's mutex or the old guard's restoration.
     // A logoff/shutdown must not start a replacement during session teardown.
+    // Keep the taskbar hidden while handing off to the replacement's own guard
+    // so recovery never flashes the classic Windows taskbar on screen.
     if restart && unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) } == 0 {
-        let exe = env::current_exe().context("no se pudo localizar muelle.exe")?;
-        Command::new(exe)
-            .arg(crate::recovery::RECOVERED_FLAG)
-            // The guard runs at IDLE priority; the replacement UI must not
-            // inherit it or its animations/startup would be starved under load.
-            .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | NORMAL_PRIORITY_CLASS.0)
-            .spawn()
-            .context("no se pudo reiniciar Muelle tras recuperar el escritorio")?;
-        muelle_shell::log::line("escritorio recuperado; se inicia una interfaz gráfica nueva");
+        let spawned = env::current_exe()
+            .context("no se pudo localizar muelle.exe")
+            .and_then(|exe| {
+                Command::new(exe)
+                    .arg(crate::recovery::RECOVERED_FLAG)
+                    // The guard runs at IDLE priority; the replacement UI must not
+                    // inherit it or its animations/startup would be starved under load.
+                    .creation_flags(
+                        DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | NORMAL_PRIORITY_CLASS.0,
+                    )
+                    .spawn()
+                    .context("no se pudo reiniciar Muelle tras fallo recuperable")
+            });
+        match spawned {
+            Ok(mut child) => {
+                if handoff_to_replacement(&mut child, HANDOFF_READY_TIMEOUT) {
+                    muelle_shell::log::line(
+                        "interfaz gráfica de reemplazo activa y supervisada sin exponer la barra clásica",
+                    );
+                    muelle_shell::log::flush();
+                    return Ok(());
+                }
+                muelle_shell::log::line(
+                    "el reemplazo no confirmó su guardián a tiempo; se restaura el escritorio",
+                );
+            }
+            Err(error) => {
+                muelle_shell::log::line(&format!("{error:#}"));
+            }
+        }
     }
+    restore_desktop();
     muelle_shell::log::flush();
     Ok(())
+}
+
+fn handoff_to_replacement(child: &mut std::process::Child, timeout: Duration) -> bool {
+    let pid = child.id();
+    let deadline = Instant::now() + timeout;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return wait_ready_for(pid, Duration::ZERO);
+        }
+        if wait_ready_for(pid, remaining.min(Duration::from_millis(50))) {
+            return true;
+        }
+        if child.try_wait().ok().flatten().is_some() {
+            return wait_ready_for(pid, Duration::ZERO);
+        }
+    }
 }
 
 fn watch(pid: u32, process: HANDLE, recovery: HANDLE, recovered: bool) -> Result<bool> {
@@ -438,6 +532,10 @@ fn stop_dock(pid: u32, process: HANDLE, timeout: u32) -> Result<bool> {
 }
 
 fn probe(pid: u32) -> Probe {
+    probe_with_timeout(pid, PING_TIMEOUT_MS)
+}
+
+fn probe_with_timeout(pid: u32, timeout_ms: u32) -> Probe {
     // SAFETY: The scalar-only health message runs on the dock's UI thread.
     // The timeout bounds an unresponsive peer; no COM call crosses threads.
     unsafe {
@@ -455,7 +553,7 @@ fn probe(pid: u32) -> Probe {
             WPARAM(0),
             LPARAM(0),
             SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT,
-            PING_TIMEOUT_MS,
+            timeout_ms,
             None,
         )
         .0 != 0;
@@ -526,6 +624,12 @@ mod tests {
         if mode == "blocked" {
             std::thread::sleep(Duration::from_secs(30));
         }
+        if mode == "guard-ready" {
+            let pid = std::process::id();
+            let _ready = unsafe { Owned::new(CreateEventW(None, true, true, &ready_event(pid))?) };
+            std::thread::sleep(Duration::from_millis(500));
+            return Ok(());
+        }
         if mode == "graphics-first" || mode == "graphics-repeat" {
             use windows::Win32::{
                 Foundation::{D2DERR_RECREATE_TARGET, E_ACCESSDENIED},
@@ -554,6 +658,8 @@ mod tests {
                 WAIT_TIMEOUT
             };
             assert_eq!(unsafe { WaitForSingleObject(*event, 0) }, expected);
+            assert_eq!(crate::recovery::is_restarting(), mode == "graphics-first");
+            assert_eq!(is_recovery_signaled(pid), mode == "graphics-first");
             assert!(unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool());
             assert_eq!(message.message, WM_QUIT);
             // Errors bubbling up through several drawing/dispatch boundaries
@@ -582,8 +688,23 @@ mod tests {
         let pid = std::process::id();
         let restart = unsafe { Owned::new(CreateEventW(None, true, false, &recovery_event(pid))?) };
         let _ready = unsafe { Owned::new(CreateEventW(None, true, true, &ready_event(pid))?) };
+        assert!(!is_recovery_signaled(pid));
         request_restart(pid)?;
+        assert!(is_recovery_signaled(pid));
         assert_eq!(unsafe { WaitForSingleObject(*restart, 0) }, WAIT_OBJECT_0);
+        Ok(())
+    }
+
+    #[test]
+    fn handoff_to_replacement_waits_for_new_guard_and_detects_early_exit() -> Result<()> {
+        let mut early = TestChild::spawn("exit")?;
+        assert!(!handoff_to_replacement(
+            &mut early.0,
+            Duration::from_secs(2)
+        ));
+
+        let mut ready = TestChild::spawn("guard-ready")?;
+        assert!(handoff_to_replacement(&mut ready.0, Duration::from_secs(3)));
         Ok(())
     }
 

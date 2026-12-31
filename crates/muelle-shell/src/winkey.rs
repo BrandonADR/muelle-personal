@@ -9,7 +9,9 @@ use std::sync::mpsc;
 use std::thread::JoinHandle;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::Threading::{
+    GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU,
@@ -44,6 +46,11 @@ impl Tap {
             self.alone = !others && self.held.is_none_or(|held| held == key);
             self.held = Some(key);
         }
+    }
+
+    /// Any non-Windows key went down while a Windows key may be held.
+    fn press_other(&mut self) {
+        self.alone = false;
     }
 
     /// A key came up. `true` if it ends a tap of the Windows key.
@@ -110,8 +117,14 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
             let pressed = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
             let tell = STATE.with_borrow_mut(|(window, message, tap)| {
                 if pressed {
-                    let others = [VK_CONTROL, VK_SHIFT, VK_MENU].into_iter().any(down);
-                    tap.press(key, down(VIRTUAL_KEY(key)), others);
+                    if is_windows(key) {
+                        let others = [VK_CONTROL, VK_SHIFT, VK_MENU].into_iter().any(down);
+                        tap.press(key, down(VIRTUAL_KEY(key)), others);
+                    } else {
+                        // Fast path for game input (WASD, modifiers, actions):
+                        // zero Win32 syscalls inside WH_KEYBOARD_LL.
+                        tap.press_other();
+                    }
                     None
                 } else {
                     tap.release(key).then_some((*window, *message))
@@ -145,24 +158,32 @@ impl WinKey {
     pub fn watch(window: HWND, tap_message: u32) -> Option<Self> {
         let window = window.0 as isize;
         let (ready, started) = mpsc::channel();
-        let join = std::thread::spawn(move || {
-            let mut message = MSG::default();
-            STATE.with_borrow_mut(|state| {
-                state.0 = window;
-                state.1 = tap_message;
-            });
-            // SAFETY: The queue is made before the thread's id is given out,
-            // and the hook is removed by the thread that set it.
-            unsafe {
-                let _ = PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE);
-                let Ok(set) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), None, 0) else {
-                    return;
-                };
-                let _ = ready.send(GetCurrentThreadId());
-                while GetMessageW(&mut message, None, 0, 0).0 > 0 {}
-                let _ = UnhookWindowsHookEx(set);
-            }
-        });
+        let join = std::thread::Builder::new()
+            .name("muelle-winkey".into())
+            .spawn(move || {
+                // Keep the hook responsive under 100% game CPU load so Windows
+                // never hits LowLevelHooksTimeout and bypasses or drops it.
+                crate::power::set_thread_efficiency(false);
+                let mut message = MSG::default();
+                STATE.with_borrow_mut(|state| {
+                    state.0 = window;
+                    state.1 = tap_message;
+                });
+                // SAFETY: The queue is made before the thread's id is given out,
+                // priority affects only this dedicated hook thread, and the hook
+                // is removed by the thread that set it.
+                unsafe {
+                    let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+                    let _ = PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE);
+                    let Ok(set) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), None, 0) else {
+                        return;
+                    };
+                    let _ = ready.send(GetCurrentThreadId());
+                    while GetMessageW(&mut message, None, 0, 0).0 > 0 {}
+                    let _ = UnhookWindowsHookEx(set);
+                }
+            })
+            .ok()?;
         Some(Self {
             thread: started.recv().ok()?,
             join: Some(join),
@@ -216,5 +237,24 @@ mod tests {
         tap.press(0x4C, false, false);
         tap.press(WIN, false, false);
         assert!(tap.release(WIN));
+    }
+
+    #[test]
+    fn fast_path_non_windows_keys_cancel_combination_without_spoiling_subsequent_taps() {
+        let mut tap = Tap::default();
+        // Rapid game WASD presses before pressing Win must leave Win working.
+        for _ in 0..8 {
+            tap.press_other();
+            assert!(!tap.release(0x57)); // 'W'
+        }
+        tap.press(WIN, false, false);
+        assert!(tap.release(WIN));
+
+        // Pressing another key via the zero-syscall fast path while Win is held
+        // cancels the tap so Win+G / Win+Shift+S shortcuts still belong to Windows.
+        tap.press(WIN, false, false);
+        tap.press_other();
+        assert!(!tap.release(0x47)); // 'G'
+        assert!(!tap.release(WIN));
     }
 }

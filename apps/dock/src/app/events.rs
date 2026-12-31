@@ -182,7 +182,7 @@ pub(super) unsafe extern "system" fn on_win_event(
             if !shown {
                 launcher::start_hidden(hwnd);
             }
-            with_app("Inicio", |app| app.start_shown(shown));
+            with_app("Inicio", |app| app.on_native_start_visibility(hwnd, shown));
         }
         // Shows the windows of the virtual desktop in front, as the Windows
         // taskbar does. A desktop switch cloaks many windows at once; the

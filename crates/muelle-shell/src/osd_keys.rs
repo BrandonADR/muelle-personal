@@ -16,8 +16,9 @@ use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
 };
 use windows::Win32::System::Threading::{
-    GetCurrentThreadId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-    QueryFullProcessImageNameW,
+    GetCurrentThread, GetCurrentThreadId, OpenProcess, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, SetThreadPriority,
+    THREAD_PRIORITY_HIGHEST,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, VK_CAPITAL, VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP,
@@ -448,10 +449,13 @@ impl OsdKeys {
         let join = std::thread::Builder::new()
             .name("muelle-osd-keys".into())
             .spawn(move || {
+                crate::power::set_thread_efficiency(false);
                 // Ensure this thread has a message queue before signalling ready.
                 let mut msg = MSG::default();
-                // SAFETY: Peeks the thread's own queue to create it.
+                // SAFETY: Peeks the thread's own queue to create it and elevates
+                // priority so heavy games never delay keyboard delivery.
                 unsafe {
+                    let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
                     let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
                 }
                 TARGET.with_borrow_mut(|t| *t = (window, message));

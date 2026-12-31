@@ -112,12 +112,31 @@ fn migrate_inner() -> windows::core::Result<()> {
     let exe = exe.to_string_lossy();
     // Current SID-based registrations also need policy upgrades. Only this
     // exact executable may update its task, and a disabled task stays disabled.
-    let current = with_tasks(|folder| upgrade_task(folder, &task_name(&sid), &exe, &sid))?;
-    if current {
-        return Ok(());
+    let current = with_tasks(|folder| {
+        let state = upgrade_task(folder, &task_name(&sid), &exe, &sid)?;
+        if state == CurrentTask::ActiveForThisExe {
+            let _ = delete_matching_legacy_task(folder, &sid);
+        }
+        Ok(state)
+    })?;
+    match current {
+        CurrentTask::ActiveForThisExe => {
+            let _ = set_marker(true);
+            // Retire a co-existing Run entry pointing to this same executable so
+            // Windows 11 Explorer does not launch a second copy seconds after
+            // the logon task has already started the dock.
+            if run_value().is_some_and(|command| run_matches_exe(&command, &exe))
+                && delete_run_value().is_ok()
+            {
+                crate::log::line("inicio automático: entrada Run duplicada retirada");
+            }
+            return Ok(());
+        }
+        CurrentTask::ForeignOrDisabled => return Ok(()),
+        CurrentTask::Missing => {}
     }
     let migratable = if let Some(command) = run_value() {
-        run_approved() && command.trim().trim_matches('"').eq_ignore_ascii_case(&exe)
+        run_approved() && run_matches_exe(&command, &exe)
     } else if marker() {
         with_tasks(|folder| {
             // SAFETY: Query only; do not re-enable a task disabled externally.
@@ -151,7 +170,7 @@ fn migrate_inner() -> windows::core::Result<()> {
 /// the fast shutdown marker as proof that a task still exists and is enabled.
 pub fn enabled_for(exe: &str) -> windows::core::Result<bool> {
     if let Some(command) = run_value() {
-        return Ok(run_approved() && command.trim().trim_matches('"').eq_ignore_ascii_case(exe));
+        return Ok(run_approved() && run_matches_exe(&command, exe));
     }
     let sid = user_sid()?;
     with_tasks(|folder| {
@@ -177,18 +196,29 @@ pub fn enabled_for(exe: &str) -> windows::core::Result<bool> {
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CurrentTask {
+    Missing,
+    ForeignOrDisabled,
+    ActiveForThisExe,
+}
+
+fn run_matches_exe(command: &str, exe: &str) -> bool {
+    command.trim().trim_matches('"').eq_ignore_ascii_case(exe)
+}
+
 fn upgrade_task(
     folder: &ITaskFolder,
     name: &BSTR,
     exe: &str,
     sid: &str,
-) -> windows::core::Result<bool> {
+) -> windows::core::Result<CurrentTask> {
     // SAFETY: This query and registration run off the UI thread under the
     // configuration lock; preserve the existing triggers and user settings.
     unsafe {
         let task = match folder.GetTask(name) {
             Ok(task) => task,
-            Err(error) if task_missing(&error) => return Ok(false),
+            Err(error) if task_missing(&error) => return Ok(CurrentTask::Missing),
             Err(error) => return Err(error),
         };
         let definition = task.Definition()?;
@@ -199,15 +229,15 @@ fn upgrade_task(
             .cast::<IExecAction>()?
             .Path(&mut path)?;
         if !path.to_string().eq_ignore_ascii_case(exe) {
-            return Ok(true);
+            return Ok(CurrentTask::ForeignOrDisabled);
         }
         if !task.Enabled()?.as_bool() {
-            return Ok(true);
+            return Ok(CurrentTask::ForeignOrDisabled);
         }
         let mut account = BSTR::new();
         definition.Principal()?.UserId(&mut account)?;
         if account_sid(&account.to_string())? != sid {
-            return Ok(true);
+            return Ok(CurrentTask::ForeignOrDisabled);
         }
         let settings = definition.Settings()?;
         let mut count = 0;
@@ -229,7 +259,7 @@ fn upgrade_task(
             )?;
             crate::log::line("inicio automático: recuperación tras error actualizada");
         }
-        Ok(true)
+        Ok(CurrentTask::ActiveForThisExe)
     }
 }
 
@@ -613,6 +643,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn run_matches_exe_should_ignore_quotes_whitespace_and_casing_but_reject_other_paths() {
+        let installed = r"C:\Users\Ana\AppData\Local\Programs\Muelle\muelle.exe";
+        assert!(run_matches_exe(
+            r#" "c:\users\ana\appdata\local\programs\muelle\muelle.exe" "#,
+            installed
+        ));
+        assert!(run_matches_exe(installed, installed));
+        assert!(!run_matches_exe(r"C:\Other\muelle.exe", installed));
+        assert!(!run_matches_exe(
+            r#""C:\Users\Ana\AppData\Local\Programs\Muelle\muelle.exe" --restore"#,
+            installed
+        ));
+    }
+
+    #[test]
     fn task_xml_should_escape_the_path_and_keep_normal_priority() {
         let xml = task_xml(r"PC\Ana", r"C:\Apps & Tools\muelle.exe");
         assert!(xml.contains(r"<Command>C:\Apps &amp; Tools\muelle.exe</Command>"));
@@ -723,7 +768,10 @@ mod tests {
                     )?;
                     task.SetEnabled(false.into())?;
                 }
-                upgrade_task(folder, &name, &exe, &sid)?;
+                assert_eq!(
+                    upgrade_task(folder, &name, &exe, &sid)?,
+                    CurrentTask::ForeignOrDisabled
+                );
                 let restart_count = || -> windows::core::Result<i32> {
                     let mut count = 0;
                     unsafe {
@@ -740,13 +788,19 @@ mod tests {
                 unsafe {
                     task.SetEnabled(true.into())?;
                 }
-                upgrade_task(folder, &name, r"C:\Other\muelle.exe", &sid)?;
+                assert_eq!(
+                    upgrade_task(folder, &name, r"C:\Other\muelle.exe", &sid)?,
+                    CurrentTask::ForeignOrDisabled
+                );
                 assert_eq!(
                     restart_count()?,
                     0,
                     "another executable must not take over autostart"
                 );
-                upgrade_task(folder, &name, &exe, &sid)?;
+                assert_eq!(
+                    upgrade_task(folder, &name, &exe, &sid)?,
+                    CurrentTask::ActiveForThisExe
+                );
                 assert_eq!(restart_count()?, 3);
                 let mut interval = BSTR::new();
                 unsafe {

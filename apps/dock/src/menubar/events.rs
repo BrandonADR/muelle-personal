@@ -177,8 +177,22 @@ impl MenuBar {
         };
     }
 
+    /// Stops both clock timers while the menu bar is hidden behind a full-screen
+    /// game or video, avoiding 1 Hz / 1 min Direct2D redraws and worker wakeups.
+    pub(super) fn stop_clock_timers(&self) {
+        // SAFETY: Both timers belong to our own menu bar window.
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), CLOCK_TIMER);
+            let _ = KillTimer(Some(self.hwnd), SECONDS_TIMER);
+        }
+    }
+
     /// One wake-up per minute, aligned to the minute, instead of polling.
     pub(super) fn schedule_next_minute(&self) {
+        if !self.visible {
+            self.stop_clock_timers();
+            return;
+        }
         // SAFETY: Read-only query, then a timer on our own window (setting an
         // existing timer id replaces it).
         unsafe {
@@ -200,7 +214,7 @@ impl MenuBar {
         // SAFETY: Read-only query, then a timer on our own window (setting an
         // existing timer id replaces it; killing a missing one is harmless).
         unsafe {
-            if self.status.clock_seconds {
+            if self.visible && self.status.clock_seconds {
                 let now: SYSTEMTIME = GetLocalTime();
                 SetTimer(
                     Some(self.hwnd),
@@ -216,6 +230,10 @@ impl MenuBar {
 
     /// Redraws the clock with the new second.
     pub fn seconds_tick(&mut self, gfx: &Gfx) -> Result<()> {
+        if !self.visible {
+            self.stop_clock_timers();
+            return Ok(());
+        }
         self.schedule_next_second();
         if !self.status.clock_seconds {
             return Ok(());

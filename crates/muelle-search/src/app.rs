@@ -41,11 +41,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     HWND_TOPMOST, IDC_ARROW, IsWindowVisible, KillTimer, LoadCursorW, MSG, PostMessageW,
     PostQuitMessage, RegisterClassW, SC_CLOSE, SC_KEYMENU, SPI_GETCLIENTAREAANIMATION, SW_HIDE,
     SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-    SetForegroundWindow, SetPropW, SetTimer, SetWindowPos, ShowWindow, SystemParametersInfoW,
-    TranslateMessage, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY,
-    WM_DPICHANGED, WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP, WM_SYSCHAR, WM_SYSCOMMAND,
-    WM_TIMER, WNDCLASSW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    SetForegroundWindow, SetPropW, SetTimer, SetWindowPos, ShowWindow, SwitchToThisWindow,
+    SystemParametersInfoW, TranslateMessage, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CHAR, WM_CLOSE,
+    WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP, WM_SYSCHAR,
+    WM_SYSCOMMAND, WM_TIMER, WNDCLASSW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP,
 };
 use windows::core::{BOOL, Error, Result, w};
 
@@ -645,6 +646,13 @@ impl App {
         } else if self.win_key.is_none() {
             self.win_key = WinKey::watch(self.window, search_link::SHOW_LAUNCHPAD);
         }
+    }
+
+    /// Reinstalls the low-level Windows key hook in case Windows dropped it
+    /// during a sustained system stall.
+    fn rearm_win_key(&mut self) {
+        self.win_key = None;
+        self.watch_win_key();
     }
 
     /// Claims the shortcut, or releases it while Settings records a new one.
@@ -1488,6 +1496,10 @@ fn show(window: HWND, launcher: bool) {
     unsafe {
         let _ = ShowWindow(window, SW_SHOW);
         let _ = SetForegroundWindow(window);
+        if GetForegroundWindow() != window {
+            SwitchToThisWindow(window, true);
+            let _ = SetForegroundWindow(window);
+        }
         let _ = SetFocus(Some(window));
         // A blink time of u32::MAX means blinking is turned off. The launcher
         // keeps its caret still, as each blink would draw the whole screen.
@@ -1619,14 +1631,20 @@ fn rest(window: HWND) {
         let _ = KillTimer(Some(window), REST_TIMER);
         IsWindowVisible(window).as_bool()
     };
-    let released = !visible
-        && with_app(|app| {
-            app.narrowing.clear();
-            app.renderer.release();
-            app.forget_launcher_icons();
-        })
-        .is_some();
-    if released {
+    if visible {
+        return;
+    }
+    let keep_winkey_resident = with_app(|app| {
+        app.narrowing.clear();
+        app.renderer.release();
+        app.forget_launcher_icons();
+        app.win_key.is_some()
+    });
+    // Do not call EmptyWorkingSet while this process owns the active
+    // WH_KEYBOARD_LL Start key hook: paging out its hook thread stack under a
+    // memory-heavy game can trip Windows' LowLevelHooksTimeout and let native
+    // Start open instead.
+    if keep_winkey_resident == Some(false) {
         power::trim_memory();
     }
 }
@@ -1859,6 +1877,28 @@ fn handle(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<
             } else {
                 Action::Launch
             }
+        }
+        search_link::OPEN_LAUNCHPAD_FROM_START => {
+            with_app(App::rearm_win_key);
+            // SAFETY: Queries and focus handoff on our own window.
+            let visible = unsafe { IsWindowVisible(window).as_bool() };
+            if visible && with_app(|app| app.launch.is_some() && !app.leaving)? {
+                unsafe {
+                    let _ = SetForegroundWindow(window);
+                    if GetForegroundWindow() != window {
+                        SwitchToThisWindow(window, true);
+                        let _ = SetForegroundWindow(window);
+                    }
+                    let _ = SetFocus(Some(window));
+                }
+                Action::None
+            } else {
+                Action::Launch
+            }
+        }
+        search_link::REARM_WINKEY => {
+            with_app(App::rearm_win_key);
+            return Some(LRESULT(1));
         }
         search_link::RELOAD => {
             reload(window);

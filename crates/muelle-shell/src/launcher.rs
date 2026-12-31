@@ -391,6 +391,42 @@ pub fn restore_start_menu() {
     panels::restore_start();
 }
 
+/// Dismisses Windows' native Start Menu (`StartMenuExperienceHost.exe`) when it
+/// uncloaks unexpectedly while Muelle's own Start Menu / Launchpad is set to
+/// replace Start (for example, when an elevated/anti-cheat game blocks Muelle's
+/// Medium-integrity `WH_KEYBOARD_LL` hook via UIPI), then runs `after`.
+///
+/// Runs off the UI thread and sends `VK_ESCAPE` only while `StartMenuExperienceHost`
+/// itself holds foreground focus, so simulated input can never reach the game.
+pub fn dismiss_native_start_then(start_window: HWND, after: fn()) {
+    let raw = start_window.0 as isize;
+    let spawned = std::thread::Builder::new()
+        .name("muelle-replace-start".into())
+        .spawn(move || {
+            let panel = HWND(raw as *mut _);
+            let deadline = Instant::now() + Duration::from_millis(90);
+            while Instant::now() < deadline {
+                if crate::tracker::is_cloaked(panel) {
+                    break;
+                }
+                if unsafe { GetForegroundWindow() } == panel {
+                    let _ = flyouts::dismiss(panel);
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if !crate::tracker::is_cloaked(panel) && unsafe { GetForegroundWindow() } == panel {
+                let _ = flyouts::dismiss(panel);
+            }
+            allow_foreground();
+            after();
+        });
+    if spawned.is_err() {
+        allow_foreground();
+        after();
+    }
+}
+
 /// Opens the Windows Start menu, or closes it if it is open, as the Windows
 /// key does. It asks the taskbar for it directly: a simulated Windows key
 /// did nothing after a click on the dock with no window open, only the

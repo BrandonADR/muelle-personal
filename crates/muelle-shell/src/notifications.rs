@@ -458,12 +458,18 @@ pub fn list_recent(limit: usize) -> Vec<ToastNotification> {
 /// How often `Watch` checks `PRAGMA data_version` on Windows' notification DB.
 const WATCH_CHECK_EVERY: Duration = Duration::from_secs(1);
 
+enum WatchControl {
+    Pause(bool),
+    Stop,
+}
+
 /// Lightweight background watcher for Windows toast notifications in
-/// `wpndatabase.db`. Polls only `PRAGMA data_version` once per second and
-/// reads recent toast `(id, arrival_unix_secs)` pairs only when the DB changes.
+/// `wpndatabase.db`. Polls only `PRAGMA data_version` once per second while
+/// active and sleeps completely (`0` wakeups) while paused for a full-screen
+/// game.
 pub struct Watch {
     toasts: Arc<Mutex<Vec<(i64, i64)>>>,
-    stop: Option<mpsc::Sender<()>>,
+    control: Option<mpsc::Sender<WatchControl>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -475,7 +481,7 @@ impl Watch {
         let path = db_path()?;
         let toasts = Arc::new(Mutex::new(Vec::new()));
         let shared = Arc::clone(&toasts);
-        let (stop, stopped) = mpsc::channel();
+        let (control, rx) = mpsc::channel();
         let (ready, opened) = mpsc::channel();
         let window = window.0 as isize;
         let thread = thread::Builder::new()
@@ -516,30 +522,39 @@ impl Watch {
                 let _ = ready.send(true);
                 let mut version = None;
                 let mut initialized = false;
+                let mut paused = false;
                 loop {
-                    let now = query_data_version(&sql, db);
-                    if !initialized || (now.is_some() && now != version) {
-                        initialized = true;
-                        version = now;
-                        let read = query_recent_toast_ids(&sql, db, 25);
-                        let mut current = shared.lock().unwrap_or_else(PoisonError::into_inner);
-                        if *current != read {
-                            *current = read;
-                            drop(current);
-                            // SAFETY: Posts a scalar notification to the owner window.
-                            unsafe {
-                                let _ = PostMessageW(
-                                    Some(HWND(window as *mut _)),
-                                    message,
-                                    WPARAM(0),
-                                    LPARAM(0),
-                                );
+                    if !paused {
+                        let now = query_data_version(&sql, db);
+                        if !initialized || (now.is_some() && now != version) {
+                            initialized = true;
+                            version = now;
+                            let read = query_recent_toast_ids(&sql, db, 25);
+                            let mut current = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                            if *current != read {
+                                *current = read;
+                                drop(current);
+                                // SAFETY: Posts a scalar notification to the owner window.
+                                unsafe {
+                                    let _ = PostMessageW(
+                                        Some(HWND(window as *mut _)),
+                                        message,
+                                        WPARAM(0),
+                                        LPARAM(0),
+                                    );
+                                }
                             }
                         }
                     }
-                    match stopped.recv_timeout(WATCH_CHECK_EVERY) {
+                    let cmd = if paused {
+                        rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+                    } else {
+                        rx.recv_timeout(WATCH_CHECK_EVERY)
+                    };
+                    match cmd {
+                        Ok(WatchControl::Pause(p)) => paused = p,
                         Err(RecvTimeoutError::Timeout) => {}
-                        Ok(()) | Err(RecvTimeoutError::Disconnected) => break,
+                        Ok(WatchControl::Stop) | Err(RecvTimeoutError::Disconnected) => break,
                     }
                 }
                 unsafe {
@@ -553,9 +568,17 @@ impl Watch {
         }
         Some(Self {
             toasts,
-            stop: Some(stop),
+            control: Some(control),
             thread: Some(thread),
         })
+    }
+
+    /// Suspends or resumes background 1 Hz SQLite polling without closing the
+    /// handle; resuming checks immediately for any toasts received meanwhile.
+    pub fn set_paused(&self, paused: bool) {
+        if let Some(control) = &self.control {
+            let _ = control.send(WatchControl::Pause(paused));
+        }
     }
 
     /// Returns the most recently observed toast `(id, arrival_unix_secs)` pairs.
@@ -570,7 +593,9 @@ impl Watch {
 
 impl Drop for Watch {
     fn drop(&mut self) {
-        self.stop.take();
+        if let Some(control) = self.control.take() {
+            let _ = control.send(WatchControl::Stop);
+        }
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }

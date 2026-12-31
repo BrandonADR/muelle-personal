@@ -42,7 +42,8 @@ use crate::{
 use super::{
     ACCESSORIES_CHANGED, APPBAR_CALLBACK, AUDIO_CHANGED, AUDIO_TICK_PENDING, BLUETOOTH_CHANGED,
     HEIGHT, Island, Look, MEDIA_CHANGED, MenuBar, MenuBarWidgets, Mirror, REGISTRY_CHANGED,
-    STATUS_CHANGED, Span, Status, TRAY_CHANGED, TRAY_REGISTRY_CHANGED, USAGE_CHANGED, keyboard,
+    STATUS_CHANGED, Span, Status, TICK, TICK_PENDING, TRAY_CHANGED, TRAY_REGISTRY_CHANGED,
+    USAGE_CHANGED, keyboard,
     window::{ISLAND_HOOK_WINDOW, bar_proc, mirror_proc, set_hit_zones},
 };
 
@@ -376,7 +377,32 @@ impl MenuBar {
         if !visible && self.auto_hide {
             self.revealed = false;
         }
+        if self.mirror.is_none() {
+            if visible {
+                self.schedule_next_minute();
+                if !TICK_PENDING.swap(true, Ordering::Relaxed) {
+                    // Refresh clock/status immediately after returning from a
+                    // full-screen game while timers were paused.
+                    unsafe {
+                        let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                            Some(self.hwnd),
+                            TICK,
+                            WPARAM(0),
+                            LPARAM(0),
+                        );
+                    }
+                }
+            } else {
+                self.stop_clock_timers();
+            }
+        }
         self.place()
+    }
+
+    /// Whether the primary bar or any secondary display mirror is currently visible.
+    #[must_use]
+    pub fn any_visible(&self) -> bool {
+        self.visible || self.mirrors.iter().any(|mirror| mirror.visible)
     }
 
     /// As on macOS, the bar of a display other than the one in use stays

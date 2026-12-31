@@ -32,6 +32,12 @@ pub const STATUS: u32 = WM_APP + 24;
 pub const SHOW_LAUNCHPAD: u32 = WM_APP + 25;
 /// Toggle the search window from its keyboard shortcut.
 pub const HOTKEY: u32 = WM_APP + 26;
+/// Idempotently open Muelle's Start Menu / Launchpad (never toggling an
+/// already-open one closed) and refresh its `WinKey` hook, used when taking
+/// over an unexpected native Windows Start uncloak (e.g. from an admin game).
+pub const OPEN_LAUNCHPAD_FROM_START: u32 = WM_APP + 27;
+/// Refresh the `WinKey` low-level hook in case Windows dropped it under load.
+pub const REARM_WINKEY: u32 = WM_APP + 28;
 
 /// The running search process's window, if any.
 fn window() -> Option<HWND> {
@@ -61,6 +67,18 @@ pub fn show() -> bool {
 #[must_use]
 pub fn show_launchpad() -> bool {
     open(SHOW_LAUNCHPAD)
+}
+
+/// Ensures Muelle's Start Menu / Launchpad is open and re-arms its `WinKey`
+/// hook without toggling it closed if it is already opening.
+#[must_use]
+pub fn open_launchpad_from_start() -> bool {
+    open(OPEN_LAUNCHPAD_FROM_START)
+}
+
+/// Asks the search process to re-arm its `WinKey` keyboard hook.
+pub fn rearm_winkey() {
+    let _ = post(REARM_WINKEY);
 }
 
 fn open(message: u32) -> bool {

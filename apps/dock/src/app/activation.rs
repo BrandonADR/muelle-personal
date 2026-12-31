@@ -390,9 +390,10 @@ impl App {
     }
 
     /// Live thumbnails exist only for minimized windows shown in the dock:
-    /// none while they hide in their app's icon, so DWM draws nothing extra.
+    /// none while they hide in their app's icon or while a full-screen game
+    /// hides the dock, so DWM draws nothing extra.
     pub(super) fn sync_thumbnails(&mut self) {
-        let shown: &[isize] = if self.config.show_minimized {
+        let shown: &[isize] = if self.config.show_minimized && !self.fullscreen {
             &self.minimized
         } else {
             &[]
@@ -1061,6 +1062,30 @@ impl App {
         Ok(())
     }
 
+    /// Intercepts an unexpected uncloak of Windows' native Start Menu when
+    /// Muelle's own Start Menu / Launchpad is configured to replace Start
+    /// (for example, while playing an elevated game whose UIPI boundary
+    /// prevented `WH_KEYBOARD_LL` from catching `VK_LWIN`).
+    pub(super) fn on_native_start_visibility(&mut self, hwnd: HWND, open: bool) -> Result<()> {
+        if should_intercept_native_start(
+            open,
+            self.started,
+            self.launched.elapsed(),
+            self.config.search.launchpad(),
+        ) {
+            self.start_open = false;
+            muelle_shell::log::line(
+                "menú Inicio nativo interceptado durante sesión activa; se abre el menú de Muelle",
+            );
+            launcher::dismiss_native_start_then(
+                hwnd,
+                crate::search_worker::open_launchpad_from_start,
+            );
+            return Ok(());
+        }
+        self.start_shown(open)
+    }
+
     /// Start's window was shown or hidden. An auto-hiding dock comes out with
     /// Start, on Start's display, as the Windows taskbar does; it stays out
     /// while Start is open and goes once Start closes, after the usual delay
@@ -1145,9 +1170,63 @@ impl App {
     }
 }
 
+/// Whether an uncloak of Windows' native Start Menu should be dismissed and
+/// redirected to Muelle's Start Menu / Launchpad. Skips the first 3 seconds of
+/// dock startup so Explorer's own logon warm-up of `StartMenuExperienceHost`
+/// never opens Muelle's launcher unprompted.
+pub(super) fn should_intercept_native_start(
+    open: bool,
+    started: bool,
+    uptime: std::time::Duration,
+    launchpad_active: bool,
+) -> bool {
+    open && started && launchpad_active && uptime >= std::time::Duration::from_secs(3)
+}
+
 #[cfg(test)]
 mod switcher_tests {
-    use super::selection_after_closing;
+    use std::time::Duration;
+
+    use super::{selection_after_closing, should_intercept_native_start};
+
+    #[test]
+    fn native_start_interception_skips_cold_boot_warmup_and_respects_launchpad_setting() {
+        // Explorer warming up StartMenuExperienceHost during the first 3 s of boot.
+        assert!(!should_intercept_native_start(
+            true,
+            true,
+            Duration::from_millis(2_999),
+            true
+        ));
+        // Before the dock's initial window sync completes.
+        assert!(!should_intercept_native_start(
+            true,
+            false,
+            Duration::from_secs(10),
+            true
+        ));
+        // Cloaking events (open = false) or native Start kept enabled in Settings.
+        assert!(!should_intercept_native_start(
+            false,
+            true,
+            Duration::from_secs(10),
+            true
+        ));
+        assert!(!should_intercept_native_start(
+            true,
+            true,
+            Duration::from_secs(10),
+            false
+        ));
+        // Active session with Muelle's Start Menu / Launchpad enabled (e.g. Win
+        // pressed inside an elevated game): intercept and redirect to Muelle.
+        assert!(should_intercept_native_start(
+            true,
+            true,
+            Duration::from_secs(3),
+            true
+        ));
+    }
 
     #[test]
     fn selection_after_closing_should_keep_its_place_in_the_list() {

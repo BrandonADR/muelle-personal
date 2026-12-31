@@ -853,7 +853,10 @@ impl App {
     }
 
     pub(super) fn sync_shake_cursor(&mut self) {
-        if self.config.shake_to_locate {
+        // Suspend the global WH_MOUSE_LL hook while a full-screen game/app runs
+        // so high-polling gaming mice incur zero hook context switches and fast
+        // camera flicks never trigger the cursor-locate overlay mid-game.
+        if self.config.shake_to_locate && !self.fullscreen {
             let sensitivity = self.config.shake_to_locate_sensitivity;
             muelle_shell::shake_cursor::set_sensitivity(sensitivity);
             if self.shake_watch.is_none() {
@@ -865,7 +868,13 @@ impl App {
             }
         } else {
             self.shake_watch = None;
-            self.cursor_locate = None;
+            if self.fullscreen {
+                if let Some(overlay) = self.cursor_locate.as_mut() {
+                    overlay.hide();
+                }
+            } else {
+                self.cursor_locate = None;
+            }
         }
     }
 
@@ -884,7 +893,7 @@ impl App {
     }
 
     pub(super) fn cursor_locate_shake(&mut self) -> Result<()> {
-        if !self.config.shake_to_locate {
+        if !self.config.shake_to_locate || self.fullscreen {
             return Ok(());
         }
         if self.cursor_locate.is_none() {

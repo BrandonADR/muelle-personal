@@ -271,7 +271,11 @@ impl App {
         }
         self.dock_display = remembered
             .filter(|_| self.config.hides_automatically() || self.config.dock_monitor.is_some());
-        let screens = if self.config.hides_automatically() && !self.config.dock_all_displays {
+        let screens = if self.fullscreen {
+            // Do not poll GetCursorPos at 16-80 ms for dock edges while the
+            // dock is hidden behind a full-screen game.
+            Vec::new()
+        } else if self.config.hides_automatically() && !self.config.dock_all_displays {
             monitors
                 .into_iter()
                 .filter(|screen| {
@@ -293,10 +297,12 @@ impl App {
         let watch_dock = !watched.is_empty();
         edge_watch::set_dock_monitors(watched);
         // Both hiding modes of the menu bar reveal it at the top edge; the
-        // intelligent one while a window covers it (issue #61).
-        let enabled = watch_dock
-            || (self.menubar.is_some()
-                && (self.config.menu_bar_auto_hide || self.config.menu_bar_smart_hide));
+        // intelligent one while a window covers it (issue #61). When every bar
+        // is hidden for a full-screen game, stop the edge polling thread too.
+        let watch_bar = self.menubar.as_ref().is_some_and(|bar| {
+            (self.config.menu_bar_auto_hide || self.config.menu_bar_smart_hide) && bar.any_visible()
+        });
+        let enabled = watch_dock || watch_bar;
         if enabled && self.edge_watch.is_none() {
             self.edge_watch = EdgeWatch::start(self.input)
                 .inspect_err(|error| {
@@ -609,7 +615,9 @@ impl App {
                 tracker::foreground_is_fullscreen(dock.screen)
             }
         });
+        let mut bar_visibility_changed = false;
         if let Some(bar) = &mut self.menubar {
+            let was_any_visible = bar.any_visible();
             // A lone bar has no other display's bar to tell it from.
             let followed = self
                 .followed_display
@@ -622,14 +630,17 @@ impl App {
                 crate::recovery::graphics_error(&error);
                 muelle_shell::log::line(&format!("visibilidad de la barra superior: {error:#}"));
             }
-            // Runs when a window comes to the front and once it stops moving:
-            // its title bar must not open, or be dropped, under the bar.
-            for strip in bar.reserved_strips() {
-                tracker::keep_below(front, strip);
+            if !bar_display_fullscreen {
+                // Runs when a window comes to the front and once it stops moving:
+                // its title bar must not open, or be dropped, under the bar.
+                for strip in bar.reserved_strips() {
+                    tracker::keep_below(front, strip);
+                }
             }
             // Intelligent hiding (issue #61): the same test as the dock's,
             // against the bar's strip.
-            let covered = self.config.menu_bar_smart_hide
+            let covered = !bar_display_fullscreen
+                && self.config.menu_bar_smart_hide
                 && self.windows.iter().any(|window| window.hwnd == front)
                 && tracker::visible_rect(front)
                     .is_some_and(|rect| rects_overlap(bar.bounds(), rect));
@@ -650,7 +661,9 @@ impl App {
                     .and_then(|()| {
                         mirror.set_covered(
                             &self.gfx,
-                            front_rect.is_some_and(|rect| rects_overlap(mirror.bounds(), rect)),
+                            !full
+                                && front_rect
+                                    .is_some_and(|rect| rects_overlap(mirror.bounds(), rect)),
                         )
                     });
                 if let Err(error) = result {
@@ -658,23 +671,17 @@ impl App {
                 }
             }
             bar.sync_music_meter();
+            bar_visibility_changed = bar.any_visible() != was_any_visible;
         }
-        // Windows sometimes omits the shell event when a full-screen app
-        // closes or switches desktops. Poll only while our UI is hidden.
-        // SAFETY: `self.input` is a live window on this UI thread.
-        unsafe {
-            if fullscreen
-                || ((bar_display_fullscreen || mirror_fullscreen) && self.menubar.is_some())
-            {
-                SetTimer(
-                    Some(self.input),
-                    FULLSCREEN_TIMER,
-                    FULLSCREEN_RECHECK_MS,
-                    None,
-                );
-            }
+        // Keep `--search-worker` alive so pressing the Windows key in a game
+        // always has Muelle's Start Menu ready.
+        if self.config.search.enabled {
+            crate::search_worker::ensure_running();
         }
-        if fullscreen != self.fullscreen {
+        let any_bar_hidden =
+            (bar_display_fullscreen || mirror_fullscreen) && self.menubar.is_some();
+        let fullscreen_changed = fullscreen != self.fullscreen;
+        if fullscreen_changed {
             muelle_shell::log::line(&format!(
                 "{} por pantalla completa (al frente: {})",
                 if fullscreen { "se oculta" } else { "vuelve" },
@@ -694,12 +701,17 @@ impl App {
                 self.drag = None;
                 self.ghost = None;
                 self.stop_drag_input();
+                muelle_shell::screen::release_capture_cache();
             }
             if let Err(error) = self.place_windows() {
                 self.fullscreen = previous;
                 return Err(error);
             }
-            if !fullscreen {
+            self.sync_thumbnails();
+            self.sync_shake_cursor();
+            if fullscreen {
+                self.schedule_trim();
+            } else {
                 self.schedule_stand_in();
             }
             // The desktop is back after the lock screen: sample it again.
@@ -709,21 +721,46 @@ impl App {
                 super::events::queue_backdrop_recovery(self.input);
             }
         }
-        if !fullscreen && (!bar_fullscreen || self.menubar.is_none()) {
-            // SAFETY: This UI thread owns the timer.
-            unsafe {
+        if fullscreen_changed || bar_visibility_changed {
+            self.configure_edge_watcher(monitor_rects());
+            let all_docks_hidden =
+                self.fullscreen && self.dock_mirrors.iter().all(|mirror| mirror.fullscreen);
+            if let Some(badges) = &self.app_badges {
+                badges.set_paused(all_docks_hidden);
+            }
+            let all_bars_hidden = !self.menubar.as_ref().is_some_and(MenuBar::any_visible);
+            if let Some(notifs) = &self.notifications_watch {
+                notifs.set_paused(all_bars_hidden);
+            }
+        }
+        // Windows sometimes omits the shell event when a full-screen app
+        // closes or switches desktops. Poll only while our UI is hidden.
+        // SAFETY: `self.input` is a live window on this UI thread.
+        unsafe {
+            if fullscreen || any_bar_hidden {
+                SetTimer(
+                    Some(self.input),
+                    FULLSCREEN_TIMER,
+                    FULLSCREEN_RECHECK_MS,
+                    None,
+                );
+            } else {
                 let _ = KillTimer(Some(self.input), FULLSCREEN_TIMER);
             }
         }
         self.update_smart_hiding()?;
-        // Updating an app name can fail transiently; it must never prevent
-        // the dock or bar from returning after full-screen mode.
-        if let Err(error) = self.update_menu_bar_app() {
-            eprintln!("muelle: nombre de la barra superior: {error:#}");
+        if !bar_display_fullscreen || self.menubar.as_ref().is_some_and(MenuBar::any_visible) {
+            // Updating an app name can fail transiently; it must never prevent
+            // the dock or bar from returning after full-screen mode.
+            if let Err(error) = self.update_menu_bar_app() {
+                eprintln!("muelle: nombre de la barra superior: {error:#}");
+            }
         }
         self.sync_companion();
         self.sync_weather();
-        self.schedule_bar_tint();
+        if !bar_display_fullscreen {
+            self.schedule_bar_tint();
+        }
         Ok(())
     }
 

@@ -24,9 +24,18 @@ pub const RECOVERED_FLAG: &str = "--recovered";
 const STABLE_FOR: Duration = Duration::from_secs(60);
 static START: OnceLock<(bool, Instant)> = OnceLock::new();
 static STOPPING: AtomicBool = AtomicBool::new(false);
+static RESTARTING: AtomicBool = AtomicBool::new(false);
 
 pub fn configure(recovered: bool) {
+    RESTARTING.store(false, Ordering::Relaxed);
     let _ = START.set((recovered, Instant::now()));
+}
+
+/// Whether this process has requested an immediate watchdog replacement, so
+/// exit cleanup should leave the Windows taskbar hidden for the new instance.
+#[must_use]
+pub fn is_restarting() -> bool {
+    RESTARTING.load(Ordering::Acquire)
 }
 
 /// Whether a failed dock may be started again. A dock that is itself a
@@ -65,8 +74,11 @@ pub fn graphics_error(error: &anyhow::Error) {
     }
     muelle_shell::log::line(&format!("dispositivo gráfico perdido: {error:#}"));
     if can_restart(*recovered, started.elapsed(), STABLE_FOR) {
-        if let Err(error) = guard::request_restart(std::process::id()) {
-            muelle_shell::log::line(&format!("no se pudo pedir recuperación: {error:#}"));
+        match guard::request_restart(std::process::id()) {
+            Ok(()) => RESTARTING.store(true, Ordering::Release),
+            Err(error) => {
+                muelle_shell::log::line(&format!("no se pudo pedir recuperación: {error:#}"));
+            }
         }
     } else {
         muelle_shell::log::line(
