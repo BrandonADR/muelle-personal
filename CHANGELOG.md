@@ -16,6 +16,19 @@ copia la sección de la versión que se publica a la release de GitHub.
 
 - 
 
+## [0.1.44]
+
+### English
+
+- **Dock size per display**: each screen can keep its own icon size and
+  magnified size (Settings → Dock), applied automatically when the Dock is on it.
+
+### Español
+
+- **Tamaño del Dock por pantalla**: cada pantalla puede tener su propio tamaño
+  de iconos y de ampliación (Ajustes → Dock), aplicado automáticamente cuando el
+  Dock está en ella.
+
 ## [0.1.43]
 
 ### English
