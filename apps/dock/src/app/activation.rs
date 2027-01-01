@@ -343,7 +343,7 @@ impl App {
             });
         }
         let scale = super::rendering::dock_scale(screen);
-        let icon_px = self.config.icon_size as f32 * scale;
+        let icon_px = self.size_on(screen).icon_size as f32 * scale;
         Some(FlightTarget {
             slot: edge_fallback_slot(screen, self.position_on(screen), icon_px, aspect),
             behind: bar,

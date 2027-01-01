@@ -1105,6 +1105,7 @@ input:focus-visible {
 .display-position-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .display-position-name { font-size: 13px; font-weight: 500; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .display-position-meta { font-size: 11px; color: var(--text-dim); }
+.display-size-sliders { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 6px 12px; width: 100%; font-size: 12px; }
 .weather-city-search { display: flex; gap: 8px; width: 100%; }
 .weather-city-search input { min-width: 0; flex: 1; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--hover); color: inherit; font: inherit; }
 .weather-city-results { list-style: none; margin: 8px 0 0; padding: 0; width: 100%; }

@@ -1757,6 +1757,33 @@ test("per-display dock position overrides show only with all displays and save c
   } finally { unmount(); }
 });
 
+test("each display can keep its own dock size and go back to the general one", async () => {
+  const t = texts.en;
+  const displays = [
+    { id: "LAPTOP", name: "Panel", width: 1920, height: 1080, primary: true },
+    { id: "monitor", name: "MSI", width: 2560, height: 1440, primary: false },
+  ];
+  const other = { iconSize: 30, magnifiedSize: 60 };
+  const view = fixture("dock", { dockSizeByDisplay: { disconnected: other, laptop: { iconSize: 40, magnifiedSize: 50 } } }, undefined, { displays });
+  const unmount = await view.mount();
+  try {
+    const title = `${t.dockSizeByDisplay}: 2 · MSI`;
+    view.change(title, "custom");
+    view.fire(32); await settle();
+    assert.deepEqual(view.calls.at(-1).dockSizeByDisplay.monitor, { iconSize: 48, magnifiedSize: 77 });
+
+    view.change(`${t.size}: 1 · Panel`, 64);
+    view.fire(32); await settle();
+    assert.deepEqual(view.calls.at(-1).dockSizeByDisplay.LAPTOP, { iconSize: 64, magnifiedSize: 64 });
+
+    view.change(title, "default");
+    view.fire(32); await settle();
+    assert.deepEqual(view.calls.at(-1), {
+      dockSizeByDisplay: { disconnected: other, LAPTOP: { iconSize: 64, magnifiedSize: 64 } },
+    });
+  } finally { unmount(); }
+});
+
 test("the app display filter hides for one screen unless a saved local choice needs to stay editable", async () => {
   const one = [{ id: "a", name: "Panel", width: 1920, height: 1080, primary: true }];
   for (const [displays, dockApps, visible] of [[one, undefined, false], [one, "all", false], [one, "display", true],

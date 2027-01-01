@@ -6,6 +6,7 @@ import {
   type Appearance,
   type Config,
   type DockPosition,
+  type DockSize,
   type DockDensity,
   type DockApps,
   type DockAutoHideSpeed,
@@ -658,6 +659,66 @@ export function App() {
                               ),
                             })}
                           />
+                        </div>
+                      );
+                    })}
+                  </div>
+                </SubRow>
+                <SubRow
+                  label={t.dockSizeByDisplay}
+                  hint={t.dockSizeByDisplayHint}
+                  stacked
+                  open={displays.length > 0}
+                >
+                  <div className="display-positions">
+                    {displays.map((display, index) => {
+                      const title = `${index + 1} · ${display.name}`;
+                      const meta = `${display.width} × ${display.height}${display.primary ? ` · ${t.dockMonitorPrimary}` : ""}`;
+                      const own = displaySizeOf(config.dockSizeByDisplay, display.id);
+                      const save = (size: DockSize | null) => update({
+                        dockSizeByDisplay: withDisplaySize(config.dockSizeByDisplay, display.id, size),
+                      });
+                      return (
+                        <div className="display-position-row" key={display.id}>
+                          <div className="display-position-info">
+                            <span className="display-position-name">{title}</span>
+                            <span className="display-position-meta">{meta}</span>
+                          </div>
+                          <Segmented<"default" | "custom">
+                            label={`${t.dockSizeByDisplay}: ${title}`}
+                            value={own ? "custom" : "default"}
+                            options={[
+                              { value: "default", label: t.dockPositionDefault },
+                              { value: "custom", label: t.dockSizeCustom },
+                            ]}
+                            onChange={(choice) => save(choice === "custom"
+                              ? own ?? { iconSize: config.iconSize, magnifiedSize: config.magnifiedSize }
+                              : null)}
+                          />
+                          {own ? (
+                            <div className="display-size-sliders">
+                              <span>{t.size}</span>
+                              <Slider
+                                label={`${t.size}: ${title}`}
+                                value={own.iconSize}
+                                min={ICON_SIZE.min}
+                                max={ICON_SIZE.max}
+                                onChange={(iconSize) => save({ iconSize, magnifiedSize: Math.max(iconSize, own.magnifiedSize) })}
+                              />
+                              {config.magnification ? (
+                                <>
+                                  <span>{t.magnifiedSize}</span>
+                                  <Slider
+                                    label={`${t.magnifiedSize}: ${title}`}
+                                    value={own.magnifiedSize}
+                                    min={own.iconSize}
+                                    max={MAX_MAGNIFIED_SIZE}
+                                    onChange={(magnifiedSize) => save({ iconSize: own.iconSize, magnifiedSize })}
+                                  />
+                                </>
+                              ) : null}
+                            </div>
+                          ) : null}
                         </div>
                       );
                     })}
@@ -1711,6 +1772,27 @@ function withDisplayPosition(
     if (id.toLowerCase() !== target) next[id] = position;
   }
   if (choice !== "default") next[displayId] = choice;
+  return next;
+}
+
+function displaySizeOf(
+  overrides: Record<string, DockSize> | undefined,
+  displayId: string,
+): DockSize | undefined {
+  const target = displayId.toLowerCase();
+  return Object.entries(overrides ?? {}).find(([id]) => id.toLowerCase() === target)?.[1];
+}
+
+function withDisplaySize(
+  overrides: Record<string, DockSize> | undefined,
+  displayId: string,
+  size: DockSize | null,
+): Record<string, DockSize> {
+  const target = displayId.toLowerCase();
+  const next = Object.fromEntries(
+    Object.entries(overrides ?? {}).filter(([id]) => id.toLowerCase() !== target),
+  );
+  if (size) next[displayId] = size;
   return next;
 }
 

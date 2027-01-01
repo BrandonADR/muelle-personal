@@ -665,6 +665,7 @@ fn dock_geometry_only(previous: &Config, next: &Config) -> bool {
         == Config {
             icon_size: next.icon_size,
             magnified_size: next.magnified_size,
+            dock_size_by_display: next.dock_size_by_display.clone(),
             magnification: next.magnification,
             dock_density: next.dock_density,
             dock_edge_gap: next.dock_edge_gap,

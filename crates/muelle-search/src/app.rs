@@ -214,6 +214,26 @@ impl DockMetrics {
     }
 }
 
+/// The displays that chose their own Dock icon size.
+#[derive(Clone, Default, PartialEq)]
+struct DisplaySizes(std::collections::BTreeMap<String, muelle_config::DockSize>);
+
+impl DisplaySizes {
+    fn icon_size_on(&self, monitor: RECT) -> Option<u32> {
+        if self.0.is_empty() {
+            return None;
+        }
+        let id = muelle_shell::system::displays::connected()
+            .into_iter()
+            .find(|display| display.monitor.screen == monitor)?
+            .id;
+        self.0
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(&id))
+            .map(|(_, size)| size.icon_size)
+    }
+}
+
 struct App {
     window: HWND,
     config: SearchConfig,
@@ -259,6 +279,7 @@ struct App {
     /// Where the dock sits and its visual metrics for consistent panel spacing.
     dock_position: DockPosition,
     dock_metrics: DockMetrics,
+    display_sizes: DisplaySizes,
     /// The dock's process, whose windows stay above the launcher.
     dock: u32,
 
@@ -428,6 +449,7 @@ fn install(window: HWND, config: Config, config_path: PathBuf, dock: u32) -> Res
     let appearance = config.appearance;
     let tiles = chosen_tiles(&config);
     let dock_metrics = DockMetrics::from_config(&config);
+    let display_sizes = DisplaySizes(config.dock_size_by_display.clone());
     let dock_pins = config.pinned;
     let dock_position = config.dock_position;
     let config = config.search;
@@ -465,6 +487,7 @@ fn install(window: HWND, config: Config, config_path: PathBuf, dock: u32) -> Res
         dock_pins,
         dock_position,
         dock_metrics,
+        display_sizes,
         dock,
         apps: index::settings(strings),
         files: Vec::new(),
@@ -674,6 +697,7 @@ impl App {
         self.appearance = config.appearance;
         self.tiles = chosen_tiles(&config);
         self.dock_metrics = DockMetrics::from_config(&config);
+        self.display_sizes = DisplaySizes(config.dock_size_by_display.clone());
         self.dock_pins = config.pinned;
         self.dock_position = config.dock_position;
         self.config = config.search;
@@ -1054,7 +1078,11 @@ impl App {
             let mon = info.rcMonitor;
             let mon_w = (mon.right - mon.left) as f32 / self.scale;
             let mon_h = (mon.bottom - mon.top) as f32 / self.scale;
-            let dock_px = self.dock_metrics.outer_px(mon);
+            let mut dock_metrics = self.dock_metrics;
+            if let Some(size) = self.display_sizes.icon_size_on(mon) {
+                dock_metrics.icon_size = size;
+            }
+            let dock_px = dock_metrics.outer_px(mon);
             let dock_logical = dock_px as f32 / self.scale;
             let extra_top = MENU_BAR_CLEARANCE;
             let extra_bottom = if self.dock_position == DockPosition::Bottom {
@@ -1690,6 +1718,7 @@ fn reload(window: HWND) {
             && config.appearance == app.appearance
             && config.dock_position == app.dock_position
             && DockMetrics::from_config(&config) == app.dock_metrics
+            && config.dock_size_by_display == app.display_sizes.0
             && chosen_tiles(&config) == app.tiles
             && std::ptr::eq(strings::for_language(config.language), app.strings)
             && app.hotkey.is_some() == app.config.spotlight();

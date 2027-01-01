@@ -194,6 +194,16 @@ impl App {
         dock_edge(self.config.dock_position_for(id))
     }
 
+    /// The icon sizes for the dock on `screen`, honoring that display's own.
+    pub(super) fn size_on(&self, screen: RECT) -> muelle_config::DockSize {
+        let id = self
+            .display_ids
+            .iter()
+            .find(|(rect, _)| *rect == screen)
+            .map(|(_, id)| id.as_str());
+        self.config.dock_size_for(id)
+    }
+
     pub(super) fn refresh_display_ids(&mut self) {
         let displays = muelle_shell::system::displays::connected();
         self.display_ids = displays

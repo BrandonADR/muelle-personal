@@ -227,8 +227,9 @@ impl App {
         let monitor = self
             .dock_monitor()
             .context("no se pudo consultar el monitor del dock")?;
-        if self.config.dock_all_displays
-            && !self.config.dock_position_by_display.is_empty()
+        let per_display = !self.config.dock_size_by_display.is_empty()
+            || (self.config.dock_all_displays && !self.config.dock_position_by_display.is_empty());
+        if per_display
             && !self
                 .display_ids
                 .iter()
@@ -238,6 +239,7 @@ impl App {
         }
         let edge = self.position_on(monitor.screen);
         let scale = dock_scale(monitor.screen);
+        let size = self.size_on(monitor.screen);
         let key = StageKey {
             edge_gap: self.config.dock_edge_gap,
             window_gap: self.config.dock_window_gap,
@@ -250,9 +252,9 @@ impl App {
             bin_full: self.bin_full,
             auto_hide: self.config.auto_hide,
             smart_hide: self.config.smart_hide,
-            icon_size: self.config.icon_size,
+            icon_size: size.icon_size,
             density: self.config.dock_density,
-            max_scale: self.config.max_scale(),
+            max_scale: self.config.max_scale_for(size),
             indicators: self.config.show_indicators,
             widgets: self.config.dock_widgets(),
             weather_compact: self.config.weather_compact,

@@ -256,6 +256,7 @@ impl App {
     fn refresh_dock_mirror(&mut self, index: usize, monitor: Monitor) -> Result<()> {
         let edge = self.position_on(monitor.screen);
         let scale = super::rendering::dock_scale(monitor.screen);
+        let size = self.size_on(monitor.screen);
         let key = StageKey {
             edge_gap: self.config.dock_edge_gap,
             window_gap: self.config.dock_window_gap,
@@ -268,9 +269,9 @@ impl App {
             bin_full: self.bin_full,
             auto_hide: false,
             smart_hide: false,
-            icon_size: self.config.icon_size,
+            icon_size: size.icon_size,
             density: self.config.dock_density,
-            max_scale: self.config.max_scale(),
+            max_scale: self.config.max_scale_for(size),
             indicators: self.config.show_indicators,
             widgets: Vec::new(),
             weather_compact: false,

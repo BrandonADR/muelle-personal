@@ -147,6 +147,8 @@ export interface Config {
   dockPosition: DockPosition;
   /** Optional per-display dock edge overrides when `dockAllDisplays` is on. */
   dockPositionByDisplay?: Record<string, DockPosition>;
+  /** Per-display icon sizes; a display without one uses the general sizes. */
+  dockSizeByDisplay?: Record<string, DockSize>;
   dockMonitor: string | null;
   /** Show simultaneous Docks on every connected display at the same time. */
   dockAllDisplays?: boolean;
@@ -311,6 +313,11 @@ export interface Config {
 }
 
 export type MacCursorStyle = "classic" | "light" | "accent";
+
+export interface DockSize {
+  iconSize: number;
+  magnifiedSize: number;
+}
 
 export const ICON_SIZE = { min: 24, max: 96 } as const;
 export const ICON_TILE_SCALE = { min: 75, max: 125, default: 100 } as const;

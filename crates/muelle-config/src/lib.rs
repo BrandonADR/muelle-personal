@@ -92,6 +92,9 @@ pub struct Config {
     /// Optional per-display edge overrides when `dock_all_displays` is enabled,
     /// keyed by the same display identity as `dock_monitor` (issue #194).
     pub dock_position_by_display: std::collections::BTreeMap<String, DockPosition>,
+    /// Optional per-display icon sizes, keyed like `dock_monitor`. A display
+    /// without an entry uses `icon_size` and `magnified_size`.
+    pub dock_size_by_display: std::collections::BTreeMap<String, DockSize>,
     /// Fixed display interface identity; None preserves automatic edge switching.
     pub dock_monitor: Option<String>,
     /// Show simultaneous Docks on every connected display at the same time.
@@ -731,6 +734,16 @@ pub enum Appearance {
 }
 
 pub const ICON_SIZE_RANGE: (u32, u32) = (24, 96);
+
+/// The two Dock sizes a display can choose for itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DockSize {
+    /// Icon side at rest, as `Config::icon_size`.
+    pub icon_size: u32,
+    /// Side of the icon under the cursor, as `Config::magnified_size`.
+    pub magnified_size: u32,
+}
 /// Percentage scale applied to the rounded tile margin and inner artwork inside
 /// each fixed Dock slot when enclosed squircle tiles are active.
 pub const ICON_TILE_SCALE_RANGE: (u32, u32) = (75, 125);
@@ -997,6 +1010,26 @@ impl Config {
         self.magnified_size = self
             .magnified_size
             .clamp(self.icon_size, MAX_MAGNIFIED_SIZE);
+        let mut seen_sizes = std::collections::HashSet::new();
+        self.dock_size_by_display = self
+            .dock_size_by_display
+            .into_iter()
+            .filter_map(|(id, mut size)| {
+                let trimmed = id.trim();
+                if trimmed.is_empty()
+                    || trimmed.len() > 512
+                    || trimmed.chars().any(char::is_control)
+                    || !seen_sizes.insert(trimmed.to_lowercase())
+                {
+                    return None;
+                }
+                size.icon_size = size.icon_size.clamp(ICON_SIZE_RANGE.0, ICON_SIZE_RANGE.1);
+                size.magnified_size = size
+                    .magnified_size
+                    .clamp(size.icon_size, MAX_MAGNIFIED_SIZE);
+                Some((trimmed.to_owned(), size))
+            })
+            .collect();
         self.icon_tile_colors = self
             .icon_tile_colors
             .into_iter()
@@ -1079,6 +1112,24 @@ impl Config {
             .map_or(self.dock_position, |(_, pos)| *pos)
     }
 
+    /// The Dock sizes for `display_id`: its own when it has them, otherwise
+    /// the general ones.
+    #[must_use]
+    pub fn dock_size_for(&self, display_id: Option<&str>) -> DockSize {
+        let own = display_id.map(str::trim).and_then(|target| {
+            self.dock_size_by_display
+                .iter()
+                .find(|(id, _)| id.eq_ignore_ascii_case(target))
+        });
+        own.map_or(
+            DockSize {
+                icon_size: self.icon_size,
+                magnified_size: self.magnified_size,
+            },
+            |(_, size)| *size,
+        )
+    }
+
     /// Whether the enclosed-tile margin and inner artwork scale currently
     /// applies: whenever squircle tiles are enabled, across all Dock densities.
     #[must_use]
@@ -1097,9 +1148,15 @@ impl Config {
     /// Scale of the icon under the cursor (1.0 = no magnification).
     #[must_use]
     pub fn max_scale(&self) -> f32 {
-        let icon = self.effective_icon_size();
+        self.max_scale_for(self.dock_size_for(None))
+    }
+
+    /// [`Config::max_scale`] for the sizes of one display.
+    #[must_use]
+    pub fn max_scale_for(&self, size: DockSize) -> f32 {
+        let icon = size.icon_size.clamp(ICON_SIZE_RANGE.0, ICON_SIZE_RANGE.1);
         if self.magnification {
-            self.magnified_size.max(icon) as f32 / icon as f32
+            size.magnified_size.max(icon) as f32 / icon as f32
         } else {
             1.0
         }
@@ -1158,6 +1215,7 @@ impl Default for Config {
             magnification: true,
             dock_position: DockPosition::Bottom,
             dock_position_by_display: std::collections::BTreeMap::new(),
+            dock_size_by_display: std::collections::BTreeMap::new(),
             dock_density: DockDensity::Normal,
             dock_auto_hide_speed: DockAutoHideSpeed::Fast,
             show_start: true,
@@ -2629,6 +2687,52 @@ mod dock_apps_tests {
             updated.dock_position_for(Some("display-b")),
             DockPosition::Bottom
         );
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn dock_size_by_display_resolves_sanitizes_and_updates_via_settings() -> Result<(), ConfigError>
+    {
+        let dir = std::env::temp_dir().join(format!(
+            "muelle-display-size-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let path = dir.join("config.json");
+        let size = |icon_size, magnified_size| DockSize {
+            icon_size,
+            magnified_size,
+        };
+        let config = Config {
+            icon_size: 48,
+            magnified_size: 80,
+            dock_size_by_display: [
+                ("LAPTOP".to_owned(), size(40, 70)),
+                ("monitor".to_owned(), size(500, 1)),
+                (" \n ".to_owned(), size(40, 70)),
+            ]
+            .into(),
+            ..Config::default()
+        };
+        save(&path, &config)?;
+        let loaded = load(&path)?.unwrap_or_default();
+        assert_eq!(loaded.dock_size_by_display.len(), 2);
+        assert_eq!(loaded.dock_size_for(Some("laptop")), size(40, 70));
+        assert_eq!(loaded.dock_size_for(Some("MONITOR")), size(96, 96));
+        assert_eq!(loaded.dock_size_for(Some("other")), size(48, 80));
+        assert_eq!(loaded.dock_size_for(None), size(48, 80));
+        assert!((loaded.max_scale_for(size(40, 70)) - 1.75).abs() < f32::EPSILON);
+
+        let patch = serde_json::Map::from_iter([(
+            "dockSizeByDisplay".into(),
+            serde_json::json!({ "monitor": { "iconSize": 32, "magnifiedSize": 64 } }),
+        )]);
+        let updated = update_preferences(&path, patch)?;
+        assert_eq!(updated.dock_size_for(Some("monitor")), size(32, 64));
+        assert_eq!(updated.dock_size_for(Some("laptop")), size(48, 80));
         let _ = fs::remove_dir_all(&dir);
         Ok(())
     }
